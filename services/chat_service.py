@@ -50,7 +50,7 @@ class ChatService:
             notify(result["message"])
 
         except Exception as exc:
-            notify(f"Bei der Verarbeitung ist ein Fehler aufgetreten: {exc}")
+            notify(f"An error occurred while processing your request: {exc}")
 
         finally:
             # Erst NACH der letzten Nachricht beenden, damit das

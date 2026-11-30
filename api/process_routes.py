@@ -41,7 +41,7 @@ def get_all_processes():
         print("Fehler beim Laden der Prozesse:", e)
         raise HTTPException(
             status_code=500,
-            detail="Prozesse konnten nicht geladen werden."
+            detail="Processes could not be loaded."
         )
 
 
@@ -52,7 +52,7 @@ def create_process(data: ProcessCreate):
     if not name:
         raise HTTPException(
             status_code=400,
-            detail="Der Prozessname darf nicht leer sein."
+            detail="The process name must not be empty."
         )
 
     description = (data.description or "").strip() or None
@@ -79,7 +79,7 @@ def create_process(data: ProcessCreate):
         print("Fehler beim Erstellen des Prozesses:", e)
         raise HTTPException(
             status_code=500,
-            detail="Prozess konnte nicht erstellt werden."
+            detail="Process could not be created."
         )
 
 
@@ -91,7 +91,7 @@ def get_process(process_id: str):
         if not row:
             raise HTTPException(
                 status_code=404,
-                detail="Prozess nicht gefunden."
+                detail="Process not found."
             )
 
         return row_to_dict(row)
@@ -103,7 +103,7 @@ def get_process(process_id: str):
         print("Fehler beim Laden des Prozesses:", e)
         raise HTTPException(
             status_code=500,
-            detail="Prozess konnte nicht geladen werden."
+            detail="Process could not be loaded."
         )
 
 
@@ -123,7 +123,7 @@ def update_process_status(process_id: str, data: StatusUpdate):
         if updated_status is None:
             raise HTTPException(
                 status_code=404,
-                detail="Prozess nicht gefunden."
+                detail="Process not found."
             )
 
         return {
@@ -139,5 +139,5 @@ def update_process_status(process_id: str, data: StatusUpdate):
         print("Fehler beim Aktualisieren des Status:", e)
         raise HTTPException(
             status_code=500,
-            detail="Status konnte nicht aktualisiert werden."
+            detail="Status could not be updated."
         )

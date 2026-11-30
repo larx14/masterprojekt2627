@@ -11,7 +11,7 @@ import uuid
 from langgraph.types import Command
 
 from Agent.tools.read_tools import get_read_tool_specs
-from Governance.chat_format import format_escalation
+from Governance.chat_format import format_escalation, numbered_suggestions
 from services.activity_service import ActivityService
 from config.db_connection import db
 from services.process_service import ProcessService
@@ -19,18 +19,18 @@ from Agent.graph import graph, tool_registry
 
 
 NODE_LABELS = {
-    "planner":             "Plane die Aufgabe …",
-    "plan_validator":      "Validiere den Plan …",
-    "condition_evaluator": "Prüfe Bedingungen: {step} …",
-    "skip_step":           "Überspringe: {step} (Bedingung nicht erfüllt) …",
-    "action_preparer":     "Bereite vor: {step} …",
-    "governance_gate":     "Prüfe Richtlinien und Autonomiestufe …",
-    "human_review":        "Warte auf Freigabe: {step} …",
-    "executor":            "Führe aus: {step} …",
-    "evaluator":           "Prüfe das Ergebnis …",
-    "replanner":           "Passe den Plan an …",
-    "finalizer":           "Schließe ab …",
-    "responder":           "Formuliere die Antwort …",
+    "planner":             "Planning the task …",
+    "plan_validator":      "Validating the plan …",
+    "condition_evaluator": "Checking conditions: {step} …",
+    "skip_step":           "Skipping: {step} (condition not met) …",
+    "action_preparer":     "Preparing: {step} …",
+    "governance_gate":     "Checking policies and autonomy level …",
+    "human_review":        "Waiting for approval: {step} …",
+    "executor":            "Executing: {step} …",
+    "evaluator":           "Checking the result …",
+    "replanner":           "Adjusting the plan …",
+    "finalizer":           "Finishing …",
+    "responder":           "Writing the answer …",
 }
 
 # Nodes, die sich auf einen konkreten Planschritt beziehen
@@ -87,10 +87,14 @@ RESET_FIELDS = {
 # Einfache Regeln statt LLM: schnell, kostenlos und nachvollziehbar.
 # Es wird auf ganze Wörter geprüft (nicht auf Teilstrings), damit z. B.
 # "Japan" nicht als "ja" erkannt wird.
-REJECT_WORDS = ("abbrechen", "ablehnen", "nein", "nicht", "stopp", "stop")
+REJECT_WORDS = (
+    "no", "not", "cancel", "reject", "abort", "stop",
+    "abbrechen", "ablehnen", "nein", "nicht", "stopp",
+)
 APPROVE_WORDS = (
-    "freigeben", "freigabe", "ja", "jo", "jep", "ok", "okay", "passt", "mach",
-    "darfst", "einverstanden", "go", "yes", "klar", "genehmigt",
+    "approve", "approved", "yes", "yep", "ok", "okay", "go", "confirm", "confirmed", "sure",
+    "freigeben", "freigabe", "ja", "jo", "jep", "passt", "mach",
+    "darfst", "einverstanden", "klar", "genehmigt", "bestätigen", "bestätige",
 )
 
 
@@ -108,12 +112,12 @@ def _label(node: str, state: dict) -> str | None:
         return None
 
     index, step = _current_step(state)
-    description = (step or {}).get("description") or "nächster Schritt"
+    description = (step or {}).get("description") or "next step"
     text = template.format(step=description)
 
     plan = state.get("plan") or []
     if step and node in STEP_NODES:
-        text = f"Schritt {index + 1}/{len(plan)} · {text}"
+        text = f"Step {index + 1}/{len(plan)} · {text}"
 
     return text
 
@@ -132,21 +136,22 @@ def _executor_message(update: dict, state: dict) -> str | None:
     description = step.get("description") or step.get("tool")
 
     if record.get("status") == "completed":
-        text = f"✓ {description} – wurde erfolgreich ausgeführt."
+        text = f"✓ {description}"
         result = record.get("result")
         if isinstance(result, dict) and "count" in result:
-            text += f" ({result['count']} Treffer)"
+            count = result["count"]
+            text += f" ({count} result{'' if count == 1 else 's'})"
         return text
 
     # Fehlertext kürzen: Bei ERPNext-Fehlern steckt im reason der komplette
     # HTTP-Body mit Traceback. Wir zeigen nur die eigentliche Meldung, z. B.
     # "ERPNext: Please enter Reqd by Date".
-    reason = record.get("reason") or "unbekannter Fehler"
+    reason = record.get("reason") or "unknown error"
     match = re.search(r'"exception":\s*"([^"]+)"', reason)
     if match:
         reason = "ERPNext: " + match.group(1).split(": ", 1)[-1]
 
-    return f"✗ {description} – ist fehlgeschlagen: {reason[:200]}"
+    return f"✗ {description} (failed: {reason[:200]})"
 
 
 def _final_text(state: dict) -> str:
@@ -156,10 +161,16 @@ def _final_text(state: dict) -> str:
         return state["response"]
 
     final = state.get("final_result") or {}
-    return final.get("message") or "Die Anfrage wurde verarbeitet."
+    return final.get("message") or "The request has been processed."
 
 
-MAX_HISTORY = 10
+# Wie viele Chatnachrichten der Planner als Verlauf sieht. Fortschritts-
+# zeilen ("✓ ...", "✗ ...") zählen nicht mit: Sie stehen bei jedem Schritt
+# im Chat und würden bei einem schrittweisen Prozess (erst Materialanforderung,
+# dann Bestellung, dann Wareneingang ...) die eigentlichen Angaben wie
+# Lieferant, Preis und Belegnummern aus dem Verlauf verdrängen.
+MAX_HISTORY = 20
+PROGRESS_PREFIXES = ("✓ ", "✗ ")
 
 
 def _load_context(process_id: str | None) -> dict:
@@ -176,8 +187,11 @@ def _load_context(process_id: str | None) -> dict:
         ORDER BY created_at DESC
         LIMIT %s
         """,
-        (process_id, MAX_HISTORY + 1),
+        (process_id, (MAX_HISTORY + 1) * 4),
     ) or []
+
+    # Fortschrittszeilen weglassen, dann die neuesten MAX_HISTORY + 1 behalten
+    rows = [r for r in rows if not (r[1] or "").startswith(PROGRESS_PREFIXES)][: MAX_HISTORY + 1]
 
     # Neueste zuerst -> umdrehen; die letzte ist die aktuelle Nachricht
     # (wurde vor dem Start schon gespeichert) und steckt bereits in "instruction".
@@ -264,8 +278,14 @@ def _parse_review_answer(text: str, payload: dict) -> dict:
     #    ist approve nicht erlaubt. Die Antwort wird als zusätzliche
     #    Information weitergegeben; human_review schreibt sie in facts
     #    und der Schritt wird im action_preparer neu vorbereitet.
+    #    Zeigt die Frage nummerierte Vorschläge (1., 2., ...), wählt eine
+    #    reine Zahl den passenden Vorschlag, z. B. "1" -> item_code RM-001.
     if payload.get("type") == "needs_human":
-        return {"action": "provide_info", "info": {"antwort": text}}
+        choices = numbered_suggestions(payload.get("suggestions"))
+        if len(words) == 1 and words[0].isdigit() and 1 <= int(words[0]) <= len(choices):
+            field, value = choices[int(words[0]) - 1]
+            return {"action": "provide_info", "info": {field: value}}
+        return {"action": "provide_info", "info": {"answer": text}}
 
     # 3. Eine Zahl wählt eine der angebotenen Optionen, z. B. "2" oder
     #    "Option 2". Im Chat zählen wir ab 1, im Code ab 0 -> -1.
@@ -378,7 +398,7 @@ class AgentService:
         # Ergebnis zurückgeben
         # --------------------------------------------------
         # Pausiert: Aus dem Payload wird mit format_escalation()
-        # (Governance/chat_format.py) eine deutsche Freigabefrage gebaut.
+        # (Governance/chat_format.py) eine Freigabefrage gebaut.
         # ChatService speichert sie wie jede andere Antwort im Chat.
         # Merken muss sich niemand etwas: Der Checkpointer weiß, dass
         # dieser Thread wartet, und _pending_interrupt() findet das bei

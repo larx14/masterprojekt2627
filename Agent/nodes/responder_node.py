@@ -10,33 +10,65 @@ from Agent.context import format_history, format_process
 
 llm = get_deepseek()
 
-PROMPT = """Du bist ein ERPNext-Assistent und antwortest einem Mitarbeiter im Chat.
+PROMPT = """You are an ERPNext assistant and reply to an employee in a chat.
 
-Prozess:
+Process:
 {process}
 
-Bisheriger Chatverlauf:
+Chat history so far:
 {history}
 
-Aktuelle Nachricht des Mitarbeiters:
+Current message of the employee:
 {instruction}
 
-Ergebnis (einzige Quelle für ERP-Daten):
+Result (the only source for ERP data):
 {data}
 
-Regeln:
-- ERP-Daten nur aus dem Ergebnis verwenden, nichts erfinden.
-- Gefundene Datensätze übersichtlich als Liste ausgeben.
-- Fehlen Informationen oder wurde abgebrochen: kurz erklären und konkret nachfragen.
-- Ist die Nachricht keine Aufgabe (Smalltalk, eine Aussage): natürlich darauf
-  eingehen, statt sie als Auftrag zu behandeln.
-- Keine technischen Begriffe (Step, Tool, JSON, Plan).
-- Kein Markdown (keine Sternchen, keine Überschriften). Aufzählungen mit "- ".
-- Duze den Mitarbeiter. Antworte auf Deutsch und kurz.
-- Wurden als Ersatz Kandidaten gesucht (z. B. weil "Mehl" nichts ergab):
-  die passendsten als nummerierte Vorschläge zeigen ("Meintest du 1. Wheat
-  Flour Type 550 …?") und um Auswahl bitten.
+Rules:
+- Always answer in English, even if the employee writes in German.
+- Use ERP data only from the result, invent nothing.
+- A document is submitted if a step result says submitted true or docstatus 1.
+  It is a draft only if it was created (docstatus 0) and no later step submitted it.
+- Never talk about internal runs, aborts or retries. Talk about the business
+  documents and what is still needed.
+- Always show IDs together with their names, e.g. "RM-001 (Wheat Flour Type 550)".
+- Keep it easy to scan: short lines, one fact per line, lists with "- ".
+  Choices the employee can pick from are numbered: "1.", "2.", "3.".
+- After a change in ERPNext, start with two lines:
+  "Done: <what was created or submitted, with document ID and status draft or submitted>"
+  "Next: <the next step of the process, e.g. submit the Material Request, then create the Purchase Order>"
+  Use the word "submit" for submitting a document, not "approval".
+  If Process contains a PROCESS PLAYBOOK, "Next:" names the next stage from it.
+- Values in chosen_by_employee were chosen or confirmed by the employee in
+  this conversation (e.g. after a question). Do not question them or ask about them again.
+- If information is missing or the run was aborted: explain briefly and ask a concrete question.
+- If the message is not a task (small talk, a statement): respond naturally
+  instead of treating it as an order.
+- No technical terms (step, tool, JSON, plan).
+- Do not report internal statistics (numbers of escalations, approvals or votes)
+  and do not offer things you cannot do in this chat (e.g. showing earlier steps).
+- No Markdown (no asterisks, no headings).
+- If candidates were searched as a fallback (e.g. because "Mehl" found nothing):
+  show the best matches as a numbered list ("1. RM-001 (Wheat Flour Type 550)")
+  and ask the employee to choose.
 """
+
+
+def _steps_overview(state: PlanningState) -> list[dict]:
+    results = state.get("step_results") or {}
+    steps = []
+    for step in state.get("plan") or []:
+        record = results.get(step.get("id")) or {}
+        entry = {
+            "step": step.get("description"),
+            "tool": step.get("tool"),
+            "status": record.get("status") or step.get("status") or "pending",
+            "result": record.get("result"),
+        }
+        if record.get("status") == "failed":
+            entry["error"] = record.get("reason")
+        steps.append(entry)
+    return steps
 
 
 def responder(state: PlanningState) -> dict:
@@ -48,10 +80,13 @@ def responder(state: PlanningState) -> dict:
         # Summary of the Finalizer, explains why a run stopped
         # (e.g. a condition could not be evaluated).
         "summary": (state.get("final_result") or {}).get("message"),
-        "results": [
-            (r.get("result") or {}).get("data")
-            for r in (state.get("step_results") or {}).values()
-        ],
+        # Answers of the employee to questions (e.g. item_code RM-002)
+        "chosen_by_employee": state.get("facts") or {},
+        # Every step of the run with description, status and the full tool
+        # result. Before, only result["data"] was passed; submit results have
+        # no "data" (only submitted/docstatus), so submits were invisible and
+        # a submitted document could be reported as draft.
+        "steps": _steps_overview(state),
     }
 
     prompt = PROMPT.format(

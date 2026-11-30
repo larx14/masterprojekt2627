@@ -22,6 +22,8 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from Governance import decision_log
+from Governance.chat_format import collect_names, collect_suggestions
+from Governance.fingerprint import find_reference
 
 
 ANSWERS = ("approve", "select", "edit", "reject", "provide_info")
@@ -77,7 +79,20 @@ def human_review(state: dict[str, Any]) -> dict:
         "proposal": proposal,
         "options": g.get("options", []),
         "missing_info": state.get("missing_info", []),
+        # Names to the IDs found in this run, e.g. RM-001 -> Wheat Flour Type 550
+        "names": collect_names(state.get("step_results")),
+        # ERPNext draft of this document (if it was prepared with erp_map)
+        "reference": find_reference(
+            state.get("step_results"), ((proposal or {}).get("args") or {}).get("doctype")
+        ),
     }
+
+    # Bei fehlenden Angaben echte Datensätze aus den Suchschritten mitgeben,
+    # damit die Rückfrage Beispiele zeigen kann (z. B. Artikel-IDs).
+    if g.get("decision") == "needs_human":
+        payload["suggestions"] = collect_suggestions(
+            state.get("step_results"), payload["missing_info"]
+        )
 
     answer, error = None, None
 

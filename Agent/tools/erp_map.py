@@ -39,6 +39,13 @@ def get_map_tool_specs() -> list[dict[str, Any]]:
             "Purchase Invoice -> Payment Entry requires a verified bank_account "
             "(the company bank/cash GL Account, not a Bank Account record). "
             "Do not invent accounting data or payment references.\n"
+            "mapping_args (only these keys are accepted):\n"
+            "- Material Request -> Purchase Order: {\"supplier\": \"<supplier ID>\"} or {}\n"
+            "- Purchase Invoice -> Payment Entry: {\"bank_account\": \"<GL account>\", "
+            "\"reference_date\": \"YYYY-MM-DD\"}\n"
+            "- all other mappings: {}\n"
+            "Prices, quantities, dates, invoice numbers and payment references are NOT "
+            "mapping_args; they are set in the following erp_create step.\n"
             f"{render_mapping_overview()}\n- Purchase Invoice -> Payment Entry"
         ),
         "risk": "read",  # Governance should additionally consider target_doctype.

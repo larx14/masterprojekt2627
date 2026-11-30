@@ -1,36 +1,54 @@
 """
-Format governance decisions as German chat messages.
+Format governance decisions as English chat messages.
 
 format_for_chat(governance)  -> message after a decision/review
 format_escalation(payload)   -> question for the human (interrupt payload)
 
 Confidence is shown as votes (e.g. 8/10), not as a percentage:
 it is a count of agreeing samples, not a probability.
+
+Readability rules for the chat:
+- one fact per line, lists with "- ", choices numbered "1.", "2."
+- IDs always together with their name, e.g. "RM-001 (Wheat Flour Type 550)"
+  (names come from the search steps of the current run, see collect_names)
 """
 
 import json
+import re
 from typing import Any
 
+from Governance.config import get_config
+from Governance.fingerprint import strip_reference
 from Governance.rules import action_amount, format_eur
 
 
 RISK_LABELS = {
-    "read": "Lesen",
-    "draft": "Entwurf",
-    "submit": "Buchung",
-    "payment": "Zahlung",
+    "read": "read",
+    "draft": "draft",
+    "submit": "submit",
+    "payment": "payment",
 }
 
 RULE_LABELS = {
-    "new_supplier": "neuer Lieferant",
-    "amount_over_limit": "Betrag über dem Limit",
-    "price_deviation": "Preisabweichung zum letzten Einkauf",
+    "new_supplier": "new supplier",
+    "amount_over_limit": "amount above the limit",
+    "price_deviation": "price differs from the last purchase",
 }
 
 LEVEL_LABELS = {
-    "L1": "jede Änderung braucht eine Freigabe",
-    "L2": "Konfidenz unter der Schwelle",
+    "L1": "every change needs approval",
+    "L2": "confidence below the threshold",
     "L3": "",
+}
+
+# Readable verbs instead of technical tool names
+TOOL_VERBS = {
+    "erp_create": "Create",
+    "erp_submit": "Submit",
+    "erp_map": "Prepare",
+    "erp_search": "Search",
+    "erp_get": "Read",
+    "erp_count": "Count",
 }
 
 
@@ -47,24 +65,21 @@ def votes(g: dict[str, Any]) -> str | None:
 
 
 def _num(value: Any) -> str:
-    """50 -> '50', 2.5 -> '2,5'."""
+    """50 -> '50', 2.5 -> '2.5'."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
     if float(value).is_integer():
         return str(int(value))
-    return f"{value:g}".replace(".", ",")
+    return f"{value:g}"
 
 
 def _flat(action: dict[str, Any] | None) -> dict[str, Any] | None:
     """
-    Pack args.data aus (erp_create verpackt alle Felder in "data").
+    Unpack args.data (erp_create wraps all fields in "data").
 
     {"tool": "erp_create", "args": {"doctype": "Purchase Order", "data": {"supplier": ...}}}
     ->
     {"tool": "erp_create", "args": {"doctype": "Purchase Order", "supplier": ...}}
-
-    Danach finden summarize_action() und _diff_keys() Lieferant,
-    Positionen und Datum direkt in args.
     """
 
     if not action:
@@ -78,65 +93,384 @@ def _flat(action: dict[str, Any] | None) -> dict[str, Any] | None:
     return action
 
 
+# --------------------------------------------------------------------------
+# Fields
+# --------------------------------------------------------------------------
+
+# Shown first and always in this order
+_LEAD_FIELDS = ("supplier", "customer", "company", "transaction_date")
+
+# Fields action_amount() builds the total from (shown once as "Total")
+_AMOUNT_FIELDS = ("grand_total", "total", "amount", "paid_amount")
+
+# Readable labels. Cosmetic only: a field without an entry is still shown,
+# e.g. "received_amount" -> "Received amount". New processes need no entry.
+FIELD_LABELS = {
+    "supplier": "Supplier",
+    "customer": "Customer",
+    "company": "Company",
+    "transaction_date": "Date",
+    "name": "Document",
+    "schedule_date": "Required by",
+    "posting_date": "Posting date",
+    "due_date": "Due date",
+    "warehouse": "Warehouse",
+    "set_warehouse": "Warehouse",
+    "material_request_type": "Type",
+    "bill_no": "Invoice no.",
+    "bill_date": "Invoice date",
+    "paid_from": "From account",
+    "paid_to": "To account",
+    "reference_no": "Reference",
+    "reference_date": "Reference date",
+    "source_doctype": "From",
+    "source_name": "Source document",
+    "target_doctype": "To",
+    "references": "Allocation",
+    "reference_doctype": "Document type",
+    "reference_name": "Document",
+    "allocated_amount": "Allocated",
+}
+
+# Technical fields without meaning for a human (row IDs, exchange rates
+# and account currencies when everything is in one currency)
+_TECHNICAL_FIELDS = {
+    "received_amount", "source_exchange_rate", "target_exchange_rate",
+    "paid_from_account_currency", "paid_to_account_currency", "exchange_rate",
+}
+_TECHNICAL_SUFFIXES = ("_item", "_detail")  # e.g. material_request_item, pr_detail
+
+# Fields that hold the readable name of a record
+NAME_FIELDS = ("item_name", "supplier_name", "customer_name", "warehouse_name", "company_name")
+
+
+def _ignore_fields() -> set[str]:
+    """Free-text fields from config.yaml (ignore_fields), not shown."""
+    try:
+        return set(get_config().get("ignore_fields") or [])
+    except Exception:
+        return set()
+
+
+def _label(key: str) -> str:
+    return FIELD_LABELS.get(key) or key.replace("_", " ").capitalize()
+
+
+def _hidden(key: str, ignore: set[str], show: frozenset[str] = frozenset()) -> bool:
+    # show: fields that must stay visible because they are the only
+    # difference between two options (otherwise the options look identical)
+    if key in ignore:
+        return True
+    if key in show:
+        return False
+    return key in _TECHNICAL_FIELDS or key.endswith(_TECHNICAL_SUFFIXES)
+
+
+def _shown(value: Any) -> bool:
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _named(value: Any, names: dict[str, str] | None) -> Any:
+    """'RM-001' -> 'RM-001 (Wheat Flour Type 550)' if the name is known."""
+    if isinstance(value, str) and names:
+        display = names.get(value)
+        if display and str(display) not in value:
+            return f"{value} ({display})"
+    return value
+
+
+def _value(
+    value: Any,
+    ignore: set[str],
+    names: dict[str, str] | None,
+    max_len: int = 60,
+    show: frozenset[str] = frozenset(),
+) -> str:
+    """One field value, short and readable (also lists and sub-objects)."""
+
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+
+    if isinstance(value, (int, float)):
+        return _num(value)
+
+    if isinstance(value, dict):
+        inner = ", ".join(
+            f"{_label(k)}: {_value(v, ignore, names, show=show)}"
+            for k, v in value.items()
+            if not _hidden(k, ignore, show) and _shown(v)
+        )
+        return f"({inner})"
+
+    if isinstance(value, list):
+        return "; ".join(_value(v, ignore, names, show=show) for v in value if _shown(v))
+
+    text = str(value)
+    text = text if len(text) <= max_len else text[: max_len - 3] + "..."
+    return str(_named(text, names))
+
+
+def _item_text(
+    item: dict[str, Any],
+    header: dict[str, Any],
+    ignore: set[str],
+    names: dict[str, str] | None,
+    show: frozenset[str] = frozenset(),
+) -> str:
+    """'10 × RM-001 (Wheat Flour Type 550) at €0.60, Warehouse: Raw Materials Store - MP'."""
+
+    # Mark missing values instead of showing "10 × ?"
+    qty = _num(item["qty"]) if _shown(item.get("qty")) else "[quantity missing]"
+    code = _named(item.get("item_code"), names) if item.get("item_code") else "[item missing]"
+    line = f"{qty} × {code}"
+
+    rate = item.get("rate")
+    if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+        line += f" at {format_eur(rate)}"
+
+    # All other fields of the line, unless they are already in the header
+    # with the same value (e.g. schedule_date) or are free text.
+    extras = [
+        f"{_label(k)}: {_value(v, ignore, names, show=show)}"
+        for k, v in item.items()
+        if k not in ("qty", "item_code", "rate", "item_name")
+        and not _hidden(k, ignore, show)
+        and _shown(v)
+        and header.get(k) != v
+    ]
+
+    if extras:
+        line += ", " + ", ".join(extras)
+
+    return line
+
+
+def action_lines(
+    action: dict[str, Any] | None,
+    with_tool: bool = True,
+    with_total: bool = True,
+    names: dict[str, str] | None = None,
+    header: dict[str, Any] | None = None,
+    show: frozenset[str] = frozenset(),
+) -> list[str]:
+    """
+    Readable lines for one prepared action, e.g.
+
+        Create Material Request
+        Company: Masterprojekt
+        Date: 2026-11-30
+        Required by: 2026-11-30
+        10 × RM-001 (Wheat Flour Type 550), Warehouse: Raw Materials Store - MP
+
+    Shows ALL fields of the action, so the human sees what they approve.
+    Hidden are only free-text fields (config.yaml ignore_fields) and purely
+    technical fields (row IDs, exchange rates). New processes or DocTypes
+    need no change here.
+    """
+
+    if not action:
+        return []
+
+    action = _flat(action)
+
+    args = action.get("args") or {}
+    ignore = _ignore_fields()
+    total = action_amount(action) if with_total else None
+    lines = []
+
+    doctype = args.get("doctype")
+    verb = TOOL_VERBS.get(action.get("tool"), action.get("tool")) if with_tool else None
+    head = " ".join(str(p) for p in (verb, doctype) if p)
+    if head:
+        lines.append(head)
+
+    for key in _LEAD_FIELDS:
+        if _shown(args.get(key)):
+            lines.append(f"{_label(key)}: {_value(args[key], ignore, names, show=show)}")
+
+    # All other fields, generic
+    for key, value in args.items():
+        if key in _LEAD_FIELDS or key in ("doctype", "items") or _hidden(key, ignore, show) or not _shown(value):
+            continue
+        if total is not None and key in _AMOUNT_FIELDS:
+            continue  # shown below as "Total"
+        lines.append(f"{_label(key)}: {_value(value, ignore, names, show=show)}")
+
+    items = args.get("items")
+    if isinstance(items, list):
+        # header: the full action, if only a part of it is shown (options)
+        header_args = (_flat(header) or {}).get("args") or args
+        for item in items[:3]:
+            if isinstance(item, dict):
+                lines.append(_item_text(item, header_args, ignore, names, show))
+        if len(items) > 3:
+            lines.append(f"+{len(items) - 3} more items")
+
+    if not lines and args:
+        compact = json.dumps(args, ensure_ascii=False, default=str)
+        lines.append(compact if len(compact) <= 120 else compact[:117] + "...")
+
+    if total is not None:
+        lines.append(f"Total: {format_eur(total)}")
+
+    return lines
+
+
 def summarize_action(
     action: dict[str, Any] | None,
     with_tool: bool = True,
     with_total: bool = True,
+    names: dict[str, str] | None = None,
 ) -> str:
-    """Short business summary of a prepared action, incl. total amount."""
+    """The same as action_lines(), as one line."""
 
     if not action:
-        return "keine Aktion"
+        return "no action"
 
-    # erp_create: Felder aus args.data nach oben holen
-    action = _flat(action)
+    return ", ".join(action_lines(action, with_tool, with_total, names))
 
-    args = action.get("args") or {}
-    parts = []
 
-    if args.get("doctype"):
-        parts.append(str(args["doctype"]))
+def _bullets(lines: list[str]) -> list[str]:
+    return [f"- {line}" for line in lines]
 
-    if args.get("supplier"):
-        parts.append(f"Lieferant {args['supplier']}")
 
-    if args.get("customer"):
-        parts.append(f"Kunde {args['customer']}")
+# --------------------------------------------------------------------------
+# Names and suggestions from the search steps of the current run
+# --------------------------------------------------------------------------
 
-    if args.get("company"):
-        parts.append(f"Firma {args['company']}")
+def _records(step_results: dict[str, Any] | None) -> list[dict[str, Any]]:
+    records = []
+    for record in (step_results or {}).values():
+        data = ((record or {}).get("result") or {}).get("data")
+        if isinstance(data, list):
+            records.extend(r for r in data if isinstance(r, dict))
+    return records
 
-    if args.get("transaction_date"):
-        parts.append(f"Datum {args['transaction_date']}")
 
-    items = args.get("items")
-    if isinstance(items, list):
-        for item in items[:3]:
-            if not isinstance(item, dict):
+def collect_names(step_results: dict[str, Any] | None) -> dict[str, str]:
+    """{'RM-001': 'Wheat Flour Type 550', ...} from all records found in this run."""
+
+    names = {}
+
+    def add(r: dict[str, Any]) -> None:
+        # Child rows (e.g. items of a Material Request) have a row ID as
+        # name, the readable name belongs to the item_code.
+        if r.get("item_code") and r.get("item_name"):
+            names[str(r["item_code"])] = str(r["item_name"])
+        name = r.get("name")
+        display = next((r[f] for f in NAME_FIELDS if r.get(f)), None)
+        if name and display and "item_code" not in r:
+            names[str(name)] = str(display)
+        for value in r.values():
+            if isinstance(value, list):
+                for row in value:
+                    if isinstance(row, dict):
+                        add(row)
+
+    for r in _records(step_results):
+        add(r)
+    return names
+
+
+# Missing field -> (field that marks matching records, label)
+SUGGESTION_SOURCES = {
+    "item_code": ("item_name", "items"),
+    "item": ("item_name", "items"),
+    "supplier": ("supplier_name", "suppliers"),
+    "warehouse": ("warehouse_name", "warehouses"),
+    "set_warehouse": ("warehouse_name", "warehouses"),
+    "company": ("company_name", "companies"),
+    "customer": ("customer_name", "customers"),
+}
+MAX_SUGGESTIONS = 8
+
+
+def _field_of(missing: str) -> str:
+    """'item_code for flour (...)' -> 'item_code'."""
+    match = re.match(r"\s*([A-Za-z_]+)", str(missing))
+    return match.group(1).lower() if match else ""
+
+
+def collect_suggestions(
+    step_results: dict[str, Any] | None,
+    missing_info: list[str] | None,
+) -> list[dict[str, Any]]:
+    """
+    Real records from the search steps of this run that fit the missing
+    information, e.g.
+    [{"field": "item_code", "label": "items",
+      "values": [{"id": "RM-001", "text": "RM-001 (Wheat Flour Type 550)"}, ...],
+      "more": 0}]
+    """
+
+    records = _records(step_results)
+    suggestions, seen_fields = [], set()
+
+    for missing in missing_info or []:
+        field = _field_of(missing)
+        if field not in SUGGESTION_SOURCES or field in seen_fields:
+            continue
+        seen_fields.add(field)
+
+        marker, label = SUGGESTION_SOURCES[field]
+        values, ids = [], set()
+        for r in records:
+            if marker not in r or not r.get("name") or r["name"] in ids:
                 continue
-            line = f"{_num(item.get('qty', '?'))} × {item.get('item_code', '?')}"
-            if isinstance(item.get("rate"), (int, float)):
-                line += f" à {format_eur(item['rate'])}"
-            parts.append(line)
-        if len(items) > 3:
-            parts.append(f"+{len(items) - 3} weitere Positionen")
+            ids.add(r["name"])
+            name, display = str(r["name"]), r.get(marker)
+            text = f"{name} ({display})" if display and str(display) not in name else name
+            values.append({"id": name, "text": text})
 
-    if not parts and args:
-        compact = json.dumps(args, ensure_ascii=False, default=str)
-        parts.append(compact if len(compact) <= 120 else compact[:117] + "...")
+        if values:
+            suggestions.append({
+                "field": field,
+                "label": label,
+                "values": values[:MAX_SUGGESTIONS],
+                "more": max(0, len(values) - MAX_SUGGESTIONS),
+            })
 
-    if with_total:
-        total = action_amount(action)
-        if total is not None:
-            parts.append(f"Summe {format_eur(total)}")
+    return suggestions
 
-    text = ", ".join(parts)
 
-    if with_tool:
-        return f"{action.get('tool', '?')}: {text}" if text else str(action.get("tool", "?"))
+_SINGULAR = {"items": "item", "suppliers": "supplier", "warehouses": "warehouse",
+             "companies": "company", "customers": "customer"}
 
-    return text
 
+def _blank_missing(action: dict[str, Any] | None, fields: set[str]) -> dict[str, Any] | None:
+    """
+    Remove the missing values from the shown proposal. Some samples may
+    already contain a guess (e.g. RM-001); showing it next to "missing"
+    is confusing.
+    """
+
+    action = _flat(action)
+    if not action or not fields:
+        return action
+
+    args = dict(action.get("args") or {})
+    for field in fields:
+        if field in args and field != "items":
+            args[field] = "[missing]"
+
+    if isinstance(args.get("items"), list):
+        args["items"] = [
+            {k: (None if k == "item_code" else "[missing]") if k in fields else v
+             for k, v in item.items()} if isinstance(item, dict) else item
+            for item in args["items"]
+        ]
+
+    return {**action, "args": args}
+
+
+def numbered_suggestions(suggestions: list[dict[str, Any]] | None) -> list[tuple[str, str]]:
+    """[(field, id), ...] in the order they are numbered in the chat (1, 2, 3 ...)."""
+    return [(s["field"], v["id"]) for s in suggestions or [] for v in s["values"]]
+
+
+# --------------------------------------------------------------------------
+# Options
+# --------------------------------------------------------------------------
 
 def _diff_keys(actions: list[dict[str, Any]]) -> list[str]:
     """Argument names whose values differ between the actions ('tool' if the tool differs)."""
@@ -161,15 +495,97 @@ def _diff_keys(actions: list[dict[str, Any]]) -> list[str]:
     return keys
 
 
+def _differing_fields(actions: list[dict[str, Any]]) -> frozenset[str]:
+    """Field names (also inside items) whose values differ between the options."""
+
+    def dump(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+    keys = set()
+
+    def compare(rows: list[Any]) -> None:
+        dicts = [r if isinstance(r, dict) else {} for r in rows]
+        for key in set().union(*(d.keys() for d in dicts)):
+            if len({dump(d.get(key)) for d in dicts}) > 1:
+                keys.add(key)
+
+    args_list = [(a.get("args") or {}) for a in actions]
+    compare(args_list)
+
+    item_lists = [a.get("items") if isinstance(a.get("items"), list) else [] for a in args_list]
+    for i in range(max((len(items) for items in item_lists), default=0)):
+        compare([items[i] if i < len(items) else {} for items in item_lists])
+
+    return frozenset(keys)
+
+
+def _compared(actions: list[dict[str, Any]], reference: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """
+    The options as the Gate compares them: without the fields copied
+    unchanged from the ERPNext draft. Then only the decisions of the
+    samples count as differences (not e.g. copied exchange rates).
+    """
+    if not reference:
+        return actions
+    return [{**a, "args": strip_reference(a.get("args") or {}, reference)} for a in actions]
+
+
+SNIPPET_BEFORE = 30   # characters shown before the first difference
+SNIPPET_LENGTH = 55   # characters shown in total
+
+
+def _snippets(values: list[Any]) -> list[Any]:
+    """
+    Long texts that differ only somewhere in the middle (e.g. a long account
+    name) are shown around the first different character:
+    '...ungen und Leistungen ohne Kontokorrent - MP' instead of cutting off
+    the end, where the difference is.
+    """
+
+    texts = [v for v in values if isinstance(v, str)]
+    if len(texts) < 2 or max(len(t) for t in texts) <= 60:
+        return values
+
+    same = 0
+    while all(same < len(t) for t in texts) and len({t[same] for t in texts}) == 1:
+        same += 1
+
+    start = max(0, same - SNIPPET_BEFORE)
+    end = start + SNIPPET_LENGTH
+
+    def cut(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return ("…" if start else "") + value[start:end] + ("…" if len(value) > end else "")
+
+    return [cut(v) for v in values]
+
+
+def _shorten_differences(actions: list[dict[str, Any]], diff: list[str]) -> list[dict[str, Any]]:
+    shown = [{**a, "args": dict(a.get("args") or {})} for a in actions]
+    for key in diff:
+        if key in ("tool", "items"):
+            continue
+        values = [s["args"].get(key) for s in shown]
+        for s, value in zip(shown, _snippets(values)):
+            if key in s["args"]:
+                s["args"][key] = value
+    return shown
+
+
 def _subset(action: dict[str, Any], keys: list[str]) -> dict[str, Any]:
     args = action.get("args") or {}
     return {"tool": action.get("tool"), "args": {k: args[k] for k in keys if k in args}}
 
 
+# --------------------------------------------------------------------------
+# Messages
+# --------------------------------------------------------------------------
+
 def _confidence_line(g: dict[str, Any]) -> str:
     v = votes(g)
     risk = RISK_LABELS.get(g.get("risk"), g.get("risk") or "?")
-    return f"Konfidenz {v} (Risiko: {risk})" if v else f"Risiko: {risk}"
+    return f"Confidence {v} (risk: {risk})" if v else f"Risk: {risk}"
 
 
 def _escalation_reason(g: dict[str, Any]) -> str:
@@ -178,31 +594,31 @@ def _escalation_reason(g: dict[str, Any]) -> str:
     rule_hits = g.get("rule_hits") or []
 
     if g.get("rule_details"):
-        return "Freigabe nötig: " + " ".join(g["rule_details"]).rstrip(".")
+        return "Approval needed: " + " ".join(g["rule_details"]).rstrip(".")
 
     if rule_hits:
-        return "Regel greift: " + ", ".join(RULE_LABELS.get(r, r) for r in rule_hits)
+        return "Rule triggered: " + ", ".join(RULE_LABELS.get(r, r) for r in rule_hits)
 
     if g.get("decision") == "needs_human":
-        return "Mir fehlen Informationen"
+        return "Some information is missing"
 
     distribution = g.get("distribution") or []
 
     if distribution and distribution[0].get("key") == "INVALID":
-        return "Ich konnte keine gültige Aktion vorbereiten"
+        return "I could not prepare a valid action"
 
     level = g.get("autonomy_level")
 
     if level == "L2" and g.get("risk") == "payment":
-        return "Zahlungen brauchen immer eine Freigabe"
+        return "Payments always need approval"
 
     if level == "L2" and g.get("threshold") is not None and g.get("conf_consistency") is not None:
         if len(distribution) > 1 and distribution[0]["count"] == distribution[1]["count"]:
-            return "Zwei Varianten liegen gleichauf"
-        return (f"Ich bin mir nicht sicher genug "
-                f"({votes(g)}, nötig sind {g['threshold']:.0%} Übereinstimmung)")
+            return "Two variants are tied"
+        return (f"I am not confident enough "
+                f"({votes(g)}, {g['threshold']:.0%} agreement required)")
 
-    return LEVEL_LABELS.get(level) or "Freigabe nötig"
+    return LEVEL_LABELS.get(level) or "Approval needed"
 
 
 def _sentence(text: str) -> str:
@@ -212,23 +628,55 @@ def _sentence(text: str) -> str:
 def format_escalation(payload: dict[str, Any]) -> str:
     """Question for the human, built from the interrupt payload."""
 
+    names = payload.get("names") or {}
     lines = []
 
     if payload.get("step_description"):
-        lines.append(f"Schritt: {payload['step_description']}")
+        lines.append(f"Step: {payload['step_description']}")
 
-    # Missing information: ask a concrete question.
+    # Missing information: ask a concrete question, with real examples.
     if payload.get("type") == "needs_human":
         missing = payload.get("missing_info") or []
-        lines.append("Mir fehlen Angaben für diesen Schritt: " + (", ".join(missing) or "unbekannt") + ".")
-        lines.append(f"Bisheriger Vorschlag: {summarize_action(payload.get('proposal'))}")
-        example = missing[0] if missing else "Feld"
-        lines.append(f"Bitte antworte mit den fehlenden Angaben, z. B. „{example}: <Wert>“, "
-                     f"oder mit „abbrechen“.")
+        suggestions = payload.get("suggestions") or []
+
+        # With suggestions the list below says it all; the free text of the
+        # Action Preparer would only repeat it.
+        suggested = {s["field"]: s["label"] for s in suggestions}
+        missing_lines = []
+        for m in missing:
+            field = _field_of(m)
+            if field in suggested:
+                label = suggested[field]
+                missing_lines.append(f"Which {_SINGULAR.get(label, label)} is meant? Several {label} match.")
+            else:
+                text = str(m)
+                missing_lines.append(text if len(text) <= 120 else text[:117] + "...")
+
+        lines.append("I am missing some information:")
+        lines.extend(_bullets(missing_lines or ["unknown"]))
+
+        number = 0
+        for s in suggestions:
+            lines.append(f"Matching {s['label']}:")
+            for v in s["values"]:
+                number += 1
+                lines.append(f"{number}. {v['text']}")
+            if s.get("more"):
+                lines.append(f"(and {s['more']} more)")
+
+        proposal = _blank_missing(payload.get("proposal"), {_field_of(m) for m in missing})
+        lines.append("Current proposal:")
+        lines.extend(_bullets(action_lines(proposal, names=names)))
+
+        if suggestions:
+            first = suggestions[0]["values"][0]["id"]
+            lines.append(f'Reply with a number from the list (e.g. "1"), '
+                         f'the value itself (e.g. "{first}") or "cancel".')
+        else:
+            field = (_field_of(missing[0]) if missing else "") or "field"
+            lines.append(f'Reply with the missing value (e.g. "{field}: <value>") or "cancel".')
         return "\n".join(lines)
 
-    # erp_create: Felder aus args.data nach oben holen, damit der Vergleich
-    # der Optionen die echten Felder zeigt (statt des ganzen data-JSON)
     options = [
         {**o, "action": _flat(o.get("action"))}
         for o in payload.get("options", [])
@@ -239,61 +687,71 @@ def format_escalation(payload: dict[str, Any]) -> str:
 
     # Why a human has to decide.
     if payload.get("rule_details"):
-        reason = "Freigabe nötig: " + " ".join(payload["rule_details"])
+        reason = "Approval needed: " + " ".join(payload["rule_details"])
     elif payload.get("rule_hits"):
-        reason = "Regel greift: " + ", ".join(RULE_LABELS.get(r, r) for r in payload["rule_hits"])
+        reason = "Rule triggered: " + ", ".join(RULE_LABELS.get(r, r) for r in payload["rule_hits"])
     elif payload.get("autonomy_level") == "L1":
-        reason = "Auf Stufe L1 braucht jede Änderung eine Freigabe"
+        reason = "At level L1 every change needs your approval"
     elif not options:
-        reason = "Ich konnte keine gültige Aktion vorbereiten"
+        reason = "I could not prepare a valid action"
     elif len(options) > 1 and options[0].get("votes") == options[1].get("votes"):
-        reason = f"Zwei Varianten liegen gleichauf ({options[0]['votes']} zu {options[1]['votes']} Stimmen)"
+        reason = f"Two variants are tied ({options[0]['votes']} to {options[1]['votes']} votes)"
     elif payload.get("risk") == "payment":
-        reason = "Zahlungen brauchen immer eine Freigabe"
+        reason = "Payments always need approval"
     else:
-        reason = f"Ich bin mir nicht sicher genug ({top_votes} Stimmen für die beste Variante)"
+        reason = f"I am not confident enough ({top_votes} votes for the best variant)"
 
-    lines.append(f"Ich brauche deine Entscheidung. {_sentence(reason)} Risiko: {risk}.")
+    lines.append(f"I need your decision. {_sentence(reason)} Risk: {risk}.")
 
-    # Options: common part once, then only the differences.
     if len(options) == 1:
         o = options[0]
-        lines.append(f"Vorschlag: {summarize_action(o['action'])} ({o['votes']} Stimmen)")
+        lines.append(f"Proposal ({o['votes']} votes):")
+        lines.extend(_bullets(action_lines(o["action"], names=names)))
 
     elif len(options) > 1:
         actions = [o["action"] for o in options]
-        diff = _diff_keys(actions)
+        compare = _compared(actions, payload.get("reference"))
+        diff = _diff_keys(compare)
+        show = _differing_fields(compare)
+        shown_actions = _shorten_differences(actions, diff)
         totals = [action_amount(a) for a in actions]
         same_total = len(set(totals)) == 1 and totals[0] is not None
 
         if diff:
             common = [k for k in (actions[0].get("args") or {}) if k not in diff]
-            common_text = summarize_action(_subset(actions[0], common),
-                                           with_tool="tool" not in diff, with_total=False)
+            common_lines = action_lines(_subset(actions[0], common), with_tool="tool" not in diff,
+                                        with_total=False, names=names)
             if same_total:
-                common_text += (", " if common_text else "") + f"Summe {format_eur(totals[0])}"
-            if common_text:
-                lines.append(f"Gemeinsam: {common_text}")
+                common_lines.append(f"Total: {format_eur(totals[0])}")
+            if common_lines:
+                lines.append("Same in all options:")
+                lines.extend(_bullets(common_lines))
 
-        for number, (option, total) in enumerate(zip(options, totals), start=1):
+        for number, (option, shown, total) in enumerate(zip(options, shown_actions, totals), start=1):
+            lines.append(f"Option {number} ({option['votes']} votes):")
             if diff:
-                text = summarize_action(_subset(option["action"], diff),
-                                        with_tool="tool" in diff, with_total=False)
+                option_lines = action_lines(_subset(shown, diff), with_tool="tool" in diff,
+                                            with_total=False, names=names, header=option["action"],
+                                            show=show)
+                # A field that only the other options set: say so explicitly
+                option_args = option["action"].get("args") or {}
+                option_lines += [
+                    f"{_label(k)}: not set" for k in diff
+                    if k not in ("tool", "items") and not _shown(option_args.get(k))
+                ]
                 if not same_total and total is not None:
-                    text += (", " if text else "") + f"Summe {format_eur(total)}"
+                    option_lines.append(f"Total: {format_eur(total)}")
             else:
-                text = summarize_action(option["action"])
-            lines.append(f"Option {number}: {text or '–'} ({option['votes']} Stimmen)")
+                option_lines = action_lines(option["action"], names=names, show=show)
+            lines.extend(_bullets(option_lines or ["(no difference)"]))
 
     if payload.get("error"):
-        # Der technische Fehlertext aus validate_answer() ist englisch,
-        # im Chat reicht ein kurzer deutscher Hinweis.
-        lines.append("Hinweis: Das habe ich nicht verstanden.")
+        lines.append("Note: I did not understand that.")
 
     if len(options) > 1:
-        lines.append("Antworte mit „freigeben“, einer Optionsnummer, einer Korrektur oder „abbrechen“ oder „provide_info“.")
+        lines.append('Reply with "approve", an option number or "cancel".')
     else:
-        lines.append("Antworte mit „freigeben“, einer Korrektur oder „abbrechen“.")
+        lines.append('Reply with "approve" or "cancel".')
 
     return "\n".join(lines)
 
@@ -318,21 +776,21 @@ def format_for_chat(
 
     if human == "reject":
         comment = g.get("human_comment")
-        return "Abgebrochen, die Aktion wurde nicht ausgeführt." + (f" Grund: {comment}" if comment else "")
+        return "Cancelled, the action was not executed." + (f" Reason: {comment}" if comment else "")
 
     if human == "provide_info":
-        return "Danke, ich bereite den Schritt mit den neuen Angaben neu vor."
+        return "Thanks, I will prepare the step again with your information."
 
     if human in ("approve", "select", "edit"):
-        how = {"approve": "nach deiner Freigabe",
-               "select": "mit der von dir gewählten Variante",
-               "edit": "mit deiner Korrektur"}[human]
-        return f"Ausgeführt {how}: {action}{doc}."
+        how = {"approve": "after your approval",
+               "select": "with the variant you chose",
+               "edit": "with your correction"}[human]
+        return f"Done {how}: {action}{doc}."
 
     if decision == "auto":
-        return f"Ausgeführt: {action}{doc}. {_confidence_line(g)}, autonom entschieden."
+        return f"Done: {action}{doc}. {_confidence_line(g)}, decided autonomously."
 
     if decision in ("escalate", "needs_human"):
-        return f"{_escalation_reason(g)}. {_confidence_line(g)}. Vorschlag: {action}."
+        return f"{_escalation_reason(g)}. {_confidence_line(g)}. Proposal: {action}."
 
-    return f"Status: {decision or 'unbekannt'}."
+    return f"Status: {decision or 'unknown'}."

@@ -47,7 +47,7 @@ def get_chat_messages(process_id: str):
         if not process:
             raise HTTPException(
                 status_code=404,
-                detail="Prozess nicht gefunden."
+                detail="Process not found."
             )
 
         rows = ChatService.get_messages(process_id)
@@ -70,7 +70,7 @@ def get_chat_messages(process_id: str):
 
         raise HTTPException(
             status_code=500,
-            detail="Chatnachrichten konnten nicht geladen werden."
+            detail="Chat messages could not be loaded."
         )
 
 @router.get("/{process_id}/activity")

@@ -31,6 +31,20 @@ ignore_fields:
   - docstatus
   - uom
   - conversion_factor
+  # Standardwerte, die ERPNext selbst setzt bzw. die aus dem Mapping kommen.
+  # Ob ein Sample sie mitschickt oder nicht, ändert die fachliche
+  # Entscheidung nicht. Ohne diese Einträge zerfällt eine eigentlich
+  # einige Entscheidung in mehrere "Optionen" (z. B. 3/10, 2/10, 1/10).
+  - currency
+  - conversion_rate
+  - plc_conversion_rate
+  - price_list_currency
+  - buying_price_list
+  - stock_uom
+  - expense_account
+  - cost_center
+  - item_name
+  - naming_series
 
 # Wie viele konkurrierende Varianten der Mensch bei einer Eskalation sieht
 max_options: 3

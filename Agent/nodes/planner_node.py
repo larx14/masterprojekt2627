@@ -43,8 +43,30 @@ CONTEXT RULES:
   Germany?" refers to the previous request).
 - If the assistant asked for missing information and the employee now
   answers it, combine the answer with the original request into one plan.
+- If the assistant's last message proposed a next step (e.g. "Shall I
+  create the Purchase Invoice?") or asked for a value needed for it, and
+  the employee agrees ("yes") or gives that value, the employee asks for
+  exactly that step: plan it now, do not ask again.
+- If the assistant's last message offered numbered options and the
+  employee answers with numbers (e.g. "flour 3, warehouse 1" or just "2"),
+  each number selects the option with that number from the matching list
+  in that message (here: the 3rd flour, the 1st warehouse). Such numbers
+  are never quantities. Keep the quantity and all other values from the
+  original request (e.g. "10kg flour" stays 10 kg).
 - Values the employee stated in the chat history count as provided
   information (rule 10 still applies to everything else).
+- If the employee wants to change or delete an existing document (e.g.
+  "15 kg instead of 10 kg" for a Material Request created before) and
+  AVAILABLE TOOLS has no tool to change or delete documents, do not
+  create a second document. Set abort_reason: changing existing documents
+  is not supported yet; the employee can change the draft directly in
+  ERPNext, or delete it there and send the request again.
+- PROCESS CONTEXT can contain a PROCESS PLAYBOOK: the company's rules for
+  this process. If the request belongs to that process, follow it: stage
+  order, which document is created from which, which stages to do now,
+  defaults and what to ask the employee. Defaults from the playbook are
+  company rules, not invented values (rule 10 does not apply to them).
+  For pure questions (e.g. listing records) the playbook does not apply.
 - Records listed in KNOWN FACTS are already verified. Do not plan lookups
   for them again; use their values directly.
 - Before any erp_create, add lookup steps that resolve every link field
@@ -59,9 +81,11 @@ CONTEXT RULES:
   Translate the employee's terms before searching (e.g. "Mehl" -> "flour")
   and search with a short keyword: ["item_name", "like", "%flour%"].
 - For every name lookup, add a fallback step right after it with
-  execution_condition found = false that searches more broadly
-  (another keyword, the item_group, or filters [] to list candidates).
-  Then the employee can pick from real records instead of retyping names.
+  execution_condition found = false that lists candidates more broadly
+  (another keyword in the same display field, the item_group, or
+  filters [] to list candidates). Never search a name in an ID field
+  such as item_code. Then the employee can pick from real records
+  instead of retyping names.
 - A name the employee gives for a record is always resolved with a lookup
   step. Never report it as missing_info or ask for confirmation when a
   lookup can check it.
@@ -164,7 +188,9 @@ FOR EACH STEP:
 - Provide a brief reason for including the step.
 - Specify prerequisite step IDs in depends_on.
 - Define execution_condition only when necessary.
-- Write the description in German.
+- Write the description in English, in plain business language with the
+  concrete values from the instruction (e.g. "Create a draft Material
+  Request for 10 kg flour"). Avoid technical words such as "resolved".
 
 OUTPUT REQUIREMENTS:
 

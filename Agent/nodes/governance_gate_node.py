@@ -15,10 +15,25 @@ from langchain_core.runnables import RunnableConfig
 from Governance import decision_log
 from Governance.confidence import score
 from Governance.config import get_config
-from Governance.fingerprint import INVALID, MISSING
+from Governance.fingerprint import INVALID, MISSING, find_reference
+from Agent.draft_completion import complete_from_draft
 from Governance.policy import decide
 from Governance.risk import classify_risk
 from Governance.rules import check_rules, describe_hits
+
+
+def _mapped_reference(state: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """
+    The draft ERPNext prepared for this DocType in an earlier step (erp_map),
+    e.g. the Purchase Invoice prepared from the Purchase Receipt. The
+    fingerprint compares the samples against it (see strip_reference).
+    """
+
+    doctype = next(
+        ((c.get("args") or {}).get("doctype") for c in candidates if isinstance(c.get("args"), dict)),
+        None,
+    )
+    return find_reference(state.get("step_results"), doctype)
 
 
 def _now() -> str:
@@ -67,7 +82,13 @@ def governance_gate(
             }],
         }
 
-    scored = score(candidates, cfg.get("ignore_fields", []))
+    # Fields a sample left out are taken from the ERPNext draft (erp_map),
+    # so the executed action is complete (e.g. received_amount of a Payment
+    # Entry). Values a sample set itself are kept. See Agent/draft_completion.py.
+    reference = _mapped_reference(state, candidates)
+    candidates = [complete_from_draft(c, reference) for c in candidates]
+
+    scored = score(candidates, cfg.get("ignore_fields", []), reference)
     representative = scored["representative"]
 
     tool_spec = next(

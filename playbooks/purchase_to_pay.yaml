@@ -1,0 +1,107 @@
+# Process playbook: Purchase-to-Pay (Bäcker Peter, company Masterprojekt)
+#
+# Describes HOW this company runs the process. The agent gets it as
+# context (Planner, Replanner, Responder; the defaults also the Action
+# Preparer). Hard limits (amount limit, approvals per autonomy level)
+# stay in Governance/config.yaml and are enforced by the Governance Gate.
+
+id: purchase_to_pay
+name: Purchase-to-Pay (buying raw materials)
+description: >
+  Buying raw materials and packaging for the bakery, from the internal
+  need of the bakehouse to the payment of the supplier.
+
+triggers:
+  # When the agent loads this playbook: words in the process name or
+  # description, the current message or the chat history. A trigger also
+  # matches longer words ("order" -> "ordered", "liefer" -> "geliefert").
+  # This list is only used for the selection, it is not sent to the LLM.
+  - purchase
+  - buy
+  - order
+  - need
+  - supplier
+  - material request
+  - goods
+  - arrived
+  - deliver
+  - receipt
+  - invoice
+  - pay
+  - einkauf
+  - kauf
+  - bestell
+  - brauch
+  - bedarf
+  - liefer
+  - angekommen
+  - rechnung
+  - bezahl
+  - zahlung
+
+stages:
+  - id: demand
+    document: Material Request
+    goal: Record the need of the bakehouse.
+    how: Create it with material_request_type Purchase, then submit it.
+    starts_when: The employee describes a need ("we need 30 kg of apples"), even if supplier and price are already named.
+  - id: order
+    document: Purchase Order
+    goal: Order the goods from the supplier.
+    how: Create it from the submitted Material Request with erp_map (mapping_args supplier), set the rate per item, then submit it.
+    needs: supplier and price per unit
+  - id: goods_receipt
+    document: Purchase Receipt
+    goal: Book the delivered goods into stock.
+    how: Create it from the submitted Purchase Order with erp_map, then submit it. The stock only increases on submit.
+    starts_when: The goods have arrived.
+    needs: received quantity (default is the ordered quantity)
+  - id: invoice
+    document: Purchase Invoice
+    goal: Book the supplier's invoice.
+    how: Create it from the submitted Purchase Receipt with erp_map, set bill_no, then submit it.
+    starts_when: The supplier's invoice has arrived.
+    needs: supplier invoice number (bill_no). It is printed on the supplier's invoice, so the employee knows it. Ask for it, never propose one.
+  - id: payment
+    document: Payment Entry
+    goal: Pay the supplier.
+    how: Create it from the submitted Purchase Invoice with erp_map (mapping_args bank_account and reference_date), set reference_no, then submit it.
+    starts_when: The employee wants to pay the invoice.
+    needs: payment reference (reference_no), see numbering
+
+rules:
+  - Follow the stage order and never skip a stage. Every document is created from the submitted document of the stage before (erp_map). A Purchase Order is never created without a Material Request.
+  - A stage is done when its document is submitted. Create and submit it in the same run, unless the employee asks for a draft only.
+  - Do only the stages the employee asks for. A described need is the stage "demand" only. Do all stages only if the employee asks for the complete process.
+  - If the assistant proposed the next stage or asked for a value for it, and the employee agrees ("yes") or gives the value, that is a request for this stage. Do it without asking again.
+  - After a stage, name the next stage as the next step.
+  - To continue with a later stage, take the document ID of the stage before from the chat history. If it is not there, search the open documents of that stage for the same supplier or item (Material Request status Pending, Purchase Order status To Receive and Bill, Purchase Receipt status To Bill, Purchase Invoice status Unpaid). If several fit, ask which one.
+  - Use the quantities and prices of the document before, unless the employee names others.
+
+# Company decisions. They are not invented values; use them when the
+# employee does not say anything else.
+defaults:
+  company: Masterprojekt                  # the only company in the system
+  warehouse: Raw Materials Store - MP     # all purchased materials arrive here
+  dates: today                            # project assumption: everything happens instantly
+  payment_bank_account: 1810 - Bank 1 - MP
+  # only if the employee gives no number (the search step is planned by the Planner, see numbering):
+  reference_no: highest existing reference_no of this supplier with the same prefix + 1 (KF-PAY-3001 -> KF-PAY-3002), else <supplier initials>-PAY-0001
+
+# Payment reference: use the number the employee gives. If there is none,
+# propose the next one: search the existing Payment Entries of the same
+# supplier, take the highest number with the same prefix and add 1
+# (KF-PAY-3001 -> KF-PAY-3002). The proposal is shown in the approval, so
+# the employee can still change or cancel it.
+# (Not for the supplier invoice number: that comes from the supplier's invoice.)
+numbering:
+  reference_no: >
+    Search Payment Entry with party = <supplier> (field reference_no).
+    Next number after the highest one with the same prefix.
+    If this supplier has none yet: <supplier initials>-PAY-0001.
+
+# Never guess these, ask the employee if they are missing:
+ask_employee:
+  - supplier and price per unit
+  - which item is meant, if several items fit
+  - supplier invoice number for the Purchase Invoice (from the supplier's invoice)

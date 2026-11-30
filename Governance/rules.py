@@ -17,9 +17,8 @@ Rule = Callable[[dict, str, dict, dict], str | None]
 
 
 def format_eur(value: float) -> str:
-    """1200.5 -> '1.200,50 €' (German number format)."""
-    text = f"{value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
-    return f"{text} €"
+    """1200.5 -> '€1,200.50' (English number format)."""
+    return f"€{value:,.2f}"
 
 
 def action_amount(action: dict[str, Any] | None) -> float | None:
@@ -155,8 +154,8 @@ def describe_hits(
     cfg: dict[str, Any]
 ) -> list[str]:
     """
-    German explanation with the concrete values for each rule hit,
-    e.g. 'Betrag 1.200,00 € liegt über dem Limit von 1.000,00 €.'
+    English explanation with the concrete values for each rule hit,
+    e.g. 'Amount €1,200.00 is above the limit of €1,000.00.'
     """
 
     facts = facts or {}
@@ -166,20 +165,20 @@ def describe_hits(
     for hit in hits:
         if hit == "new_supplier":
             supplier = action.get("args", {}).get("supplier")
-            details.append(f"Lieferant {supplier} ist noch nicht als bekannter Lieferant hinterlegt.")
+            details.append(f"Supplier {supplier} is not a known supplier yet.")
 
         elif hit == "amount_over_limit":
             amount = action_amount(action)
-            details.append(f"Betrag {format_eur(amount)} liegt über dem Limit "
-                           f"von {format_eur(float(cfg['max_amount']))}.")
+            details.append(f"Amount {format_eur(amount)} is above the limit "
+                           f"of {format_eur(float(cfg['max_amount']))}.")
 
         elif hit == "price_deviation":
             for code, rate, last, deviation in _price_deviations(action, facts, cfg):
-                details.append(f"{code}: Preis {format_eur(rate)} statt zuletzt {format_eur(last)} "
-                               f"({deviation:+.0%}, erlaubt sind ±{cfg['max_price_deviation']:.0%}).")
+                details.append(f"{code}: price {format_eur(rate)} instead of {format_eur(last)} last time "
+                               f"({deviation:+.0%}, allowed is ±{cfg['max_price_deviation']:.0%}).")
 
         else:
-            details.append(f"Regel {hit} greift.")
+            details.append(f"Rule {hit} triggered.")
 
     return details
 

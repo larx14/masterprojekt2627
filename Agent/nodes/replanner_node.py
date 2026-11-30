@@ -17,6 +17,7 @@ from langchain_core.output_parsers import PydanticOutputParser
 from Agent.models import Plan
 from Agent.state import PlanningState
 from config.llm_connection import get_deepseek
+from Agent.context import format_process
 
 
 # Connect to LLM
@@ -40,6 +41,9 @@ EMPLOYEE INSTRUCTION:
 
 BUSINESS GOAL:
 {goal}
+
+PROCESS CONTEXT (may contain the company's PROCESS PLAYBOOK, follow it):
+{process}
 
 AVAILABLE TOOLS:
 {tools}
@@ -353,6 +357,7 @@ def replanner(state: PlanningState) -> dict:
     prompt = REPLANNER_PROMPT.format(
         instruction=(state.get("instruction") or "").strip(),
         goal=state.get("goal") or "",
+        process=format_process(state),
         tools=_dump(state.get("available_tools")),
         finished=_dump(finished_view) if finished_view else "None",
         failed=_dump(failed_view) if failed_view else "None",

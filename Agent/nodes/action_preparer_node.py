@@ -18,6 +18,7 @@ from Agent.models import PreparedAction
 from Agent.state import PlanningState
 from config.llm_connection import get_deepseek
 
+from Agent.playbooks import playbook_defaults, playbook_for_state
 from Governance.config import get_config
 from Governance.risk import initial_samples
 
@@ -45,6 +46,9 @@ SELECTED TOOL SPECIFICATION:
 
 KNOWN BUSINESS FACTS:
 {facts}
+
+COMPANY DEFAULTS (from the process playbook):
+{defaults}
 
 EXISTING ERP DOCUMENTS:
 {artifacts}
@@ -99,6 +103,30 @@ RULES:
 
 15. Dates without a year refer to the current year (see TODAY).
     If no transaction or posting date is given, use TODAY.
+
+16. Search steps by name (erp_search): ERPNext master data is in
+    English. Translate German terms first (e.g. "Mehl" -> "flour") and
+    filter the display field with "like" and a short keyword, e.g.
+    [["item_name", "like", "%flour%"]] or
+    [["supplier_name", "like", "%mill%"]].
+    Use ID fields (item_code, name) only for values that look like
+    IDs (e.g. "RM-001" or "Raw Materials Store - MP").
+
+17. The EMPLOYEE INSTRUCTION can be only a short answer to a question
+    (e.g. "flour 3, warehouse 1"). Then BUSINESS GOAL and CURRENT PLAN
+    STEP contain the full request. Numbers in such an answer select
+    options from a list, they are never quantities.
+
+18. If a previous search returned several records that fit and the
+    instruction or KNOWN BUSINESS FACTS do not say which one is meant
+    (e.g. three kinds of flour), do not pick one yourself. Report it in
+    missing_info and start the entry with the field name, e.g.
+    "item_code: several items match 'flour'". The employee then chooses
+    from the list.
+
+19. COMPANY DEFAULTS are company rules (e.g. the standard warehouse).
+    Use them when the instruction and the plan step give no other
+    value. They are not invented values (rules 5 and 6 do not apply).
 
 OUTPUT REQUIREMENTS:
 
@@ -364,6 +392,7 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         tool=_dump(selected_tool),
         today=datetime.now(timezone.utc).date().isoformat(),
         facts=_dump(state.get("facts") or {}),
+        defaults=_dump(playbook_defaults(playbook_for_state(state))) or "None",
         artifacts=_dump(state.get("artifacts") or {}),
         step_results=_dump(
             state.get("step_results") or {}

@@ -206,7 +206,9 @@ def test_calibration_without_labels():
 
 # ---------------------------------------------------------------- chat format
 
-from Governance.chat_format import format_escalation, format_for_chat  # noqa: E402
+from Governance.chat_format import (  # noqa: E402
+    collect_names, collect_suggestions, format_escalation, format_for_chat, numbered_suggestions,
+)
 
 ACTION = {"tool": "create_purchase_order",
           "args": {"supplier": "Mühle Schmidt",
@@ -224,21 +226,21 @@ def gov(**extra):
 
 def test_chat_auto():
     text = format_for_chat(gov(), {"name": "PUR-ORD-0012"})
-    assert "9/10" in text and "Entwurf" in text and "PUR-ORD-0012" in text
-    assert "autonom" in text
+    assert "9/10" in text and "draft" in text and "PUR-ORD-0012" in text
+    assert "autonomously" in text
 
 
 def test_chat_escalation_low_confidence():
     text = format_for_chat(gov(decision="escalate", risk="submit", threshold=0.8,
                                conf_consistency=0.6,
                                distribution=[{"key": "a", "count": 6}, {"key": "b", "count": 4}]))
-    assert "6/10" in text and "nicht sicher genug" in text
+    assert "6/10" in text and "not confident enough" in text
 
 
 def test_chat_rule_and_human_actions():
-    assert "neuer Lieferant" in format_for_chat(gov(decision="escalate", rule_hits=["new_supplier"]))
-    assert "gewählten Variante" in format_for_chat(gov(human_action="select"))
-    assert "Abgebrochen" in format_for_chat(gov(human_action="reject", human_comment="zu teuer"))
+    assert "new supplier" in format_for_chat(gov(decision="escalate", rule_hits=["new_supplier"]))
+    assert "variant you chose" in format_for_chat(gov(human_action="select"))
+    assert "Cancelled" in format_for_chat(gov(human_action="reject", human_comment="too expensive"))
 
 
 def test_escalation_question_lists_executable_options():
@@ -251,13 +253,155 @@ def test_escalation_question_lists_executable_options():
                ]}
     text = format_escalation(payload)
     assert "Option 1" in text and "Option 2" in text and "Option 3" not in text
-    assert "50 × MEHL-550" in text and "(6/10 Stimmen)" in text
+    assert "50 × MEHL-550" in text and "(6/10 votes)" in text
 
 
 def test_escalation_question_missing_info():
     text = format_escalation({"type": "needs_human", "missing_info": ["supplier"], "proposal": ACTION})
-    assert "supplier" in text and "fehlen" in text
-    assert "„supplier: <Wert>“" in text
+    assert "supplier" in text and "missing" in text
+    assert '"supplier: <value>"' in text
+
+
+def test_escalation_missing_info_shows_numbered_suggestions():
+    step_results = {
+        "s1": {"status": "completed", "result": {"data": [
+            {"name": "RM-001", "item_code": "RM-001", "item_name": "Wheat Flour Type 550"},
+            {"name": "RM-002", "item_code": "RM-002", "item_name": "Rye Flour Type 1150"}]}},
+        "s2": {"status": "completed", "result": {"data": [
+            {"name": "Raw Materials Store - MP", "warehouse_name": "Raw Materials Store"}]}},
+    }
+    missing = ["item_code for flour"]
+    payload = {"type": "needs_human", "missing_info": missing,
+               "suggestions": collect_suggestions(step_results, missing),
+               "proposal": {"tool": "erp_create", "args": {"doctype": "Material Request",
+                            "data": {"items": [{"qty": 10}]}}}}
+    lines = format_escalation(payload).splitlines()
+    assert "1. RM-001 (Wheat Flour Type 550)" in lines
+    assert "2. RM-002 (Rye Flour Type 1150)" in lines
+    assert "- 10 × [item missing]" in lines
+    assert "- Which item is meant? Several items match." in lines
+    assert numbered_suggestions(payload["suggestions"])[0] == ("item_code", "RM-001")
+
+
+def test_missing_value_is_not_shown_as_proposal():
+    missing = ["item_code: several items match 'flour' (RM-001 ..., RM-002 ...)"]
+    payload = {"type": "needs_human", "missing_info": missing, "suggestions": [],
+               "proposal": {"tool": "erp_create", "args": {"doctype": "Material Request",
+                            "data": {"items": [{"item_code": "RM-001", "qty": 10}]}}}}
+    text = format_escalation(payload)
+    assert "10 × [item missing]" in text and "10 × RM-001" not in text
+
+
+def test_copied_fields_of_the_erpnext_draft_do_not_split_the_vote():
+    reference = {"supplier": "Rhineland Mill GmbH", "bill_no": None, "update_stock": 0,
+                 "credit_to": "3310 - Verb. aus LuL - MP",
+                 "items": [{"item_code": "RM-001", "qty": 50, "rate": 0.6,
+                            "warehouse": "Raw Materials Store - MP", "purchase_receipt": "MAT-PRE-1"}]}
+    item = {"item_code": "RM-001", "qty": 50, "rate": 0.6, "purchase_receipt": "MAT-PRE-1"}
+
+    def pi(extra_header=None, extra_item=None):
+        return {"tool": "erp_create", "valid": True, "args": {"doctype": "Purchase Invoice", "data": {
+            "supplier": "Rhineland Mill GmbH", "bill_no": "RM-INV-1001", **(extra_header or {}),
+            "items": [{**item, **(extra_item or {})}]}}}
+
+    with_warehouse = pi(extra_item={"warehouse": "Raw Materials Store - MP"})
+    without_warehouse = pi()
+    with_defaults = pi({"update_stock": 0, "credit_to": "3310 - Verb. aus LuL - MP"},
+                       {"warehouse": "Raw Materials Store - MP"})
+    other_rate = pi(extra_item={"rate": 0.65})
+
+    s = score([with_warehouse] * 4 + [without_warehouse] * 2 + [with_defaults] + [other_rate],
+              CFG["ignore_fields"], reference)
+    assert s["conf_consistency"] == 7 / 8          # only the changed rate is a real difference
+    assert s["representative"] is with_defaults    # most complete member is executed
+
+
+def test_erpnext_default_fields_do_not_split_the_vote():
+    minimal = {"tool": "erp_create", "args": {"doctype": "Purchase Order", "data": {
+        "supplier": "Rhineland Mill GmbH",
+        "items": [{"item_code": "RM-001", "qty": 50, "rate": 0.6, "material_request": "MAT-MR-1"}]}}}
+    full = {"tool": "erp_create", "args": {"doctype": "Purchase Order", "data": {
+        "supplier": "Rhineland Mill GmbH", "currency": "EUR", "conversion_rate": 1,
+        "buying_price_list": "Purchase Prices",
+        "items": [{"item_code": "RM-001", "qty": 50, "rate": 0.6, "material_request": "MAT-MR-1",
+                   "uom": "Kg", "stock_uom": "Kg", "conversion_factor": 1,
+                   "expense_account": "6990 - Herstellungskosten - MP", "cost_center": "Main - MP"}]}}}
+    assert fingerprint(minimal, CFG["ignore_fields"]) == fingerprint(full, CFG["ignore_fields"])
+
+
+def test_options_show_only_real_differences_with_context():
+    account_ok = "3310 - Verb. aus Lieferungen und Leistungen ohne Kontokorrent - MP"
+    account_typo = "3310 - Verb. aus Lieferungen und Leistungen ohne Kontokonto - MP"
+    reference = {"party": "Kettwig Farm", "paid_to": account_ok, "received_amount": 45,
+                 "source_exchange_rate": 1}
+
+    def pe(paid_to, **extra):
+        return {"tool": "erp_create", "args": {"doctype": "Payment Entry", "data": {
+            "party": "Kettwig Farm", "paid_amount": 45, "paid_to": paid_to, **extra}}}
+
+    payload = {"type": "escalate", "risk": "draft", "autonomy_level": "L1", "reference": reference,
+               "options": [
+                   {"votes": "7/10", "executable": True,
+                    "action": pe(account_ok, received_amount=45, source_exchange_rate=1)},
+                   {"votes": "2/10", "executable": True, "action": pe(account_typo)}]}
+    lines = format_escalation(payload).splitlines()
+
+    to_account = [l for l in lines if l.startswith("- To account:")]
+    assert len(to_account) == 2
+    assert to_account[0].startswith("- To account: …") and to_account[0].endswith("ohne Kontokorrent - MP")
+    assert to_account[1].startswith("- To account: …") and to_account[1].endswith("ohne Kontokonto - MP")
+    assert all(len(l) < 80 for l in to_account)
+    # copied from the ERPNext draft by one option only: no difference
+    assert not any("exchange rate" in l.lower() or "Received amount" in l for l in lines)
+
+
+def test_options_say_not_set_instead_of_no_difference():
+    def pi(**extra):
+        return {"tool": "erp_create", "args": {"doctype": "Purchase Invoice", "data": {
+            "supplier": "Kettwig Farm", "bill_no": "KF-INV-3002", **extra}}}
+
+    payload = {"type": "escalate", "risk": "draft", "autonomy_level": "L1",
+               "options": [{"votes": "9/10", "action": pi(), "executable": True},
+                           {"votes": "1/10", "action": pi(bill_date="2026-11-30"), "executable": True}]}
+    lines = format_escalation(payload).splitlines()
+    assert lines[lines.index("Option 1 (9/10 votes):") + 1] == "- Invoice date: not set"
+    assert lines[lines.index("Option 2 (1/10 votes):") + 1] == "- Invoice date: 2026-11-30"
+    assert "(no difference)" not in "\n".join(lines)
+
+
+def test_options_show_hidden_field_if_it_is_the_only_difference():
+    def po(extra):
+        item = {"item_code": "RM-001", "qty": 50, "rate": 0.6, "material_request": "MAT-MR-1", **extra}
+        return {"tool": "erp_create", "args": {"doctype": "Purchase Order",
+                "data": {"supplier": "Rhineland Mill GmbH", "items": [item]}}}
+    payload = {"type": "escalate", "risk": "draft", "autonomy_level": "L1",
+               "options": [{"votes": "7/10", "action": po({"material_request_item": "abc123"}), "executable": True},
+                           {"votes": "3/10", "action": po({}), "executable": True}]}
+    text = format_escalation(payload)
+    assert "Material request item: abc123" in text
+
+
+def test_names_from_child_rows_of_fetched_documents():
+    step_results = {"s1": {"status": "completed", "result": {"data": [
+        {"name": "MAT-MR-2026-00046", "items": [
+            {"name": "a1b2c3", "item_code": "RM-003", "item_name": "Spelt Flour Type 630"}]}]}}}
+    assert collect_names(step_results)["RM-003"] == "Spelt Flour Type 630"
+    assert "a1b2c3" not in collect_names(step_results)
+
+
+def test_proposal_shows_names_to_ids():
+    step_results = {"s1": {"status": "completed", "result": {"data": [
+        {"name": "RM-001", "item_code": "RM-001", "item_name": "Wheat Flour Type 550"}]}}}
+    action = {"tool": "erp_create", "args": {"doctype": "Material Request", "data": {
+        "company": "Masterprojekt", "items": [{"item_code": "RM-001", "qty": 10,
+                                               "warehouse": "Raw Materials Store - MP"}]}}}
+    payload = {"type": "escalate", "risk": "draft", "autonomy_level": "L1",
+               "names": collect_names(step_results),
+               "options": [{"votes": "9/10", "action": action, "executable": True}]}
+    lines = format_escalation(payload).splitlines()
+    assert "Proposal (9/10 votes):" in lines
+    assert "- Create Material Request" in lines
+    assert "- 10 × RM-001 (Wheat Flour Type 550), Warehouse: Raw Materials Store - MP" in lines
 
 
 # ---------------------------------------------------------------- chat details
@@ -265,9 +409,9 @@ def test_escalation_question_missing_info():
 from Governance.rules import describe_hits, format_eur  # noqa: E402
 
 
-def test_format_eur_german():
-    assert format_eur(1200) == "1.200,00 €"
-    assert format_eur(0.8) == "0,80 €"
+def test_format_eur():
+    assert format_eur(1200) == "€1,200.00"
+    assert format_eur(0.8) == "€0.80"
 
 
 def test_describe_hits_contains_values():
@@ -275,10 +419,10 @@ def test_describe_hits_contains_values():
     facts = {"known_suppliers": ["Mühle Schmidt"], "last_prices": {"MEHL-550": 0.80}}
 
     (amount,) = describe_hits(["amount_over_limit"], cand(qty=1500), facts, rules)
-    assert "1.200,00 €" in amount and "1.000,00 €" in amount
+    assert "€1,200.00" in amount and "€1,000.00" in amount
 
     (price,) = describe_hits(["price_deviation"], cand(rate=0.95), facts, rules)
-    assert "0,95 €" in price and "0,80 €" in price and "+19%" in price
+    assert "€0.95" in price and "€0.80" in price and "+19%" in price
 
     (supplier,) = describe_hits(["new_supplier"], cand(supplier="Neu GmbH"), facts, rules)
     assert "Neu GmbH" in supplier
@@ -294,14 +438,14 @@ def test_escalation_shows_context_rule_details_and_total():
     payload = {"type": "escalate", "risk": "draft", "autonomy_level": "L2",
                "step_description": "Mehl nachbestellen",
                "rule_hits": ["amount_over_limit"],
-               "rule_details": ["Betrag 1.200,00 € liegt über dem Limit von 1.000,00 €."],
+               "rule_details": ["Amount €1,200.00 is above the limit of €1,000.00."],
                "options": [{"votes": "5/5", "executable": True,
                             "action": {**ACTION, "args": {**ACTION["args"],
                                        "items": [{"item_code": "MEHL-550", "qty": 1500, "rate": 0.8}]}}}]}
     text = format_escalation(payload)
-    assert text.startswith("Schritt: Mehl nachbestellen")
-    assert "1.200,00 € liegt über dem Limit" in text
-    assert "Summe 1.200,00 €" in text and "0,80 €" in text
+    assert text.startswith("Step: Mehl nachbestellen")
+    assert "€1,200.00 is above the limit" in text
+    assert "Total: €1,200.00" in text and "€0.80" in text
 
 
 def test_escalation_options_show_only_difference():
@@ -310,23 +454,23 @@ def test_escalation_options_show_only_difference():
                "options": [{"votes": "6/10", "action": ACTION, "executable": True},
                            {"votes": "4/10", "action": other, "executable": True}]}
     lines = format_escalation(payload).splitlines()
-    assert any(l.startswith("Gemeinsam:") and "50 × MEHL-550" in l and "Summe 40,00 €" in l
-               for l in lines)
-    assert "Option 1: Lieferant Mühle Schmidt (6/10 Stimmen)" in lines
-    assert "Option 2: Lieferant Bio-Mühle (4/10 Stimmen)" in lines
+    assert "Same in all options:" in lines
+    assert "- 50 × MEHL-550 at €0.80" in lines and "- Total: €40.00" in lines
+    assert lines.index("Option 1 (6/10 votes):") + 1 == lines.index("- Supplier: Mühle Schmidt")
+    assert lines.index("Option 2 (4/10 votes):") + 1 == lines.index("- Supplier: Bio-Mühle")
 
 
 def test_escalation_payment_and_tie_reasons():
     base = {"type": "escalate", "autonomy_level": "L2", "rule_hits": []}
     pay = format_escalation({**base, "risk": "payment",
                              "options": [{"votes": "5/5", "action": ACTION, "executable": True}]})
-    assert "Zahlungen brauchen immer eine Freigabe" in pay
+    assert "Payments always need approval" in pay
 
     other = {**ACTION, "args": {**ACTION["args"], "supplier": "Bio-Mühle"}}
     tie = format_escalation({**base, "risk": "draft",
                              "options": [{"votes": "5/10", "action": ACTION, "executable": True},
                                          {"votes": "5/10", "action": other, "executable": True}]})
-    assert "gleichauf" in tie
+    assert "tied" in tie
 
 
 def test_chat_after_select_shows_executed_variant():
