@@ -14,6 +14,9 @@ Answer format:
 
 An invalid answer is not an error: the node asks again
 (up to MAX_ATTEMPTS) and treats the step as rejected after that.
+
+The human reaction is also the label for the calibration curve
+(decision_log.correct, see Governance/labels.py).
 """
 
 from datetime import datetime, timezone
@@ -23,7 +26,9 @@ from langgraph.types import interrupt
 
 from Governance import decision_log
 from Governance.chat_format import collect_names, collect_suggestions
+from Governance.config import get_config
 from Governance.fingerprint import find_reference
+from Governance.labels import label_review, same_as_proposal, winner_key
 
 
 ANSWERS = ("approve", "select", "edit", "reject", "provide_info")
@@ -64,6 +69,11 @@ def human_review(state: dict[str, Any]) -> dict:
     g = state.get("governance", {})
     proposal = g.get("proposal", {})
 
+    # ERPNext draft of this document (if it was prepared with erp_map)
+    reference = find_reference(
+        state.get("step_results"), ((proposal or {}).get("args") or {}).get("doctype")
+    )
+
     payload = {
         "type": g.get("decision"),           # escalate | needs_human
         "trigger": state.get("trigger"),
@@ -82,9 +92,7 @@ def human_review(state: dict[str, Any]) -> dict:
         # Names to the IDs found in this run, e.g. RM-001 -> Wheat Flour Type 550
         "names": collect_names(state.get("step_results")),
         # ERPNext draft of this document (if it was prepared with erp_map)
-        "reference": find_reference(
-            state.get("step_results"), ((proposal or {}).get("args") or {}).get("doctype")
-        ),
+        "reference": reference,
     }
 
     # Bei fehlenden Angaben echte Datensätze aus den Suchschritten mitgeben,
@@ -94,7 +102,7 @@ def human_review(state: dict[str, Any]) -> dict:
             state.get("step_results"), payload["missing_info"]
         )
 
-    answer, error = None, None
+    answer, error, no_answer = None, None, False
 
     for _ in range(MAX_ATTEMPTS):
         answer = interrupt({**payload, "error": error} if error else payload)
@@ -102,6 +110,8 @@ def human_review(state: dict[str, Any]) -> dict:
         if error is None:
             break
     else:
+        # Not a judgement of the proposal: no label (see labels.py).
+        no_answer = True
         answer = {"action": "reject", "comment": f"No valid answer: {error}"}
 
     kind = answer["action"]
@@ -116,17 +126,37 @@ def human_review(state: dict[str, Any]) -> dict:
     elif kind == "provide_info":
         facts = {**state.get("facts", {}), **answer["info"]}
 
-    corrected = kind != "approve"
+    # Label for the calibration curve: was the agent's proposal right?
+    # select is compared by cluster key (not by the number shown in the chat).
+    winning = winner_key(g)
+    same = same_as_proposal(
+        kind,
+        proposal,
+        action,
+        selected_key=g["options"][answer["index"]].get("key") if kind == "select" else None,
+        winning_key=winning,
+        reference=reference,
+        ignore_fields=get_config().get("ignore_fields", []),
+    )
+    correct = label_review(g.get("decision"), kind, winning_key=winning,
+                           same=same, no_answer=no_answer)
 
+    # corrected: the human did not let the proposal run unchanged
+    # (option 1 = the proposal, so selecting it is no correction).
+    corrected = not same
+
+    # The review must not fail because of the log, but the error stays visible.
+    log_update_error = None
     if g.get("log_id"):
         try:
             decision_log.update(g["log_id"], decision_log.to_json({
                 "human_action": kind,
                 "corrected": corrected,
+                "correct": correct,
                 "final_action": action,
             }))
-        except Exception:
-            pass
+        except Exception as exc:
+            log_update_error = f"{type(exc).__name__}: {exc}"
 
     if action is not None:
         status = "approved"
@@ -138,13 +168,17 @@ def human_review(state: dict[str, Any]) -> dict:
     update = {
         "prepared_action": action or {},
         "governance": {**g, "human_action": kind, "corrected": corrected,
+                       "correct": correct,
                        "human_comment": answer.get("comment"),
-                       "final_action": action},
+                       "final_action": action,
+                       "log_update_error": log_update_error},
         "status": status,
         "history": [{
             "event": "human_review",
             "step_id": g.get("step_id"),
             "answer": kind,
+            "correct": correct,
+            "log_update_error": log_update_error,
             "status": status,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }],

@@ -51,3 +51,4 @@ xxhash==4.1.0
 zstandard==0.25.0
 fastapi
 uvicorn
+matplotlib

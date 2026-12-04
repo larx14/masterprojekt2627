@@ -11,7 +11,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from Agent.state import PlanningState
-from Governance import decision_log
+from Governance import decision_log, rule_context
+from Governance.config import get_config
 from Governance.channels import ScriptedChannel, run_with_escalation
 from Agent.nodes.governance_gate_node import governance_gate, route_after_governance
 from Agent.nodes.human_review_node import human_review, route_after_review
@@ -135,6 +136,8 @@ def test_disagreement_samples_more_then_escalates_and_human_selects(log):
     assert record["n_samples"] == 10
     assert record["human_action"] == "select"
     assert record["corrected"] is True
+    assert record["correct"] is False          # another option than the proposal
+    assert result["governance"]["correct"] is False
 
 
 def test_l1_escalates_and_reject_stops(log):
@@ -145,6 +148,9 @@ def test_l1_escalates_and_reject_stops(log):
 
     assert result["status"] == "rejected"
     assert "step_results" not in result or not result["step_results"]
+    (record,) = log.records.values()
+    assert record["human_action"] == "reject"
+    assert record["correct"] is False
 
 
 def test_missing_info_asks_human_and_prepares_again(log):
@@ -165,6 +171,9 @@ def test_missing_info_asks_human_and_prepares_again(log):
     assert "error" in channel.payloads[1]          # asked again after invalid answer
     decisions = [r["decision"] for r in log.records.values()]
     assert decisions == ["needs_human", "auto"]
+    first, second = log.records.values()
+    assert first["correct"] is True            # asking was justified
+    assert "correct" not in second             # auto: labelled later (label_tool)
 
 
 def test_hard_rule_escalates_even_on_l3(log):
@@ -181,3 +190,127 @@ def test_hard_rule_escalates_even_on_l3(log):
     (record,) = log.records.values()
     assert record["human_action"] == "approve"
     assert record["corrected"] is False
+    assert record["correct"] is True
+
+
+def test_selecting_option_1_is_the_proposal(log):
+    # 6/10 on submit risk -> escalate; option 1 (index 0) = winning cluster
+    tools = [{**TOOLS[0], "risk": "submit"}]
+    graph, _ = build([
+        [po()] * 3 + [po(supplier="Bio-Mühle")] * 2,
+        [po()] * 3 + [po(supplier="Bio-Mühle")] * 2,
+    ])
+    channel = ScriptedChannel([{"action": "select", "index": 0}])
+
+    result = run_with_escalation(graph, start("L2", available_tools=tools),
+                                 CONFIG, lambda p: channel)
+
+    assert result["prepared_action"]["args"]["supplier"] == "Mühle Schmidt"
+    (record,) = log.records.values()
+    assert record["human_action"] == "select"
+    assert record["corrected"] is False
+    assert record["correct"] is True
+
+
+def test_no_valid_answer_gives_no_label(log):
+    graph, _ = build([[po()] * 5])
+    channel = ScriptedChannel([{"action": "bogus"}] * 3)
+
+    result = run_with_escalation(graph, start("L1"), CONFIG, lambda p: channel)
+
+    assert result["status"] == "rejected"
+    (record,) = log.records.values()
+    assert record["human_action"] == "reject"
+    assert record["correct"] is None
+
+
+def test_log_contains_context_for_labelling(log):
+    graph, _ = build([[po()] * 5])
+
+    run_with_escalation(graph, start("L2", instruction="Bestell 50 kg Mehl bei Mühle Schmidt"),
+                        CONFIG, lambda p: ScriptedChannel([]))
+
+    (record,) = log.records.values()
+    assert record["instruction"] == "Bestell 50 kg Mehl bei Mühle Schmidt"
+    assert record["step_description"] == "PO anlegen"
+
+
+def test_log_update_error_is_visible(log, monkeypatch):
+    def broken_update(log_id, fields):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(decision_log, "update", broken_update)
+    graph, _ = build([[po()] * 5])
+    channel = ScriptedChannel([{"action": "approve"}])
+
+    result = run_with_escalation(graph, start("L1"), CONFIG, lambda p: channel)
+
+    assert result["status"] == "executed"
+    assert "db down" in result["governance"]["log_update_error"]
+
+
+# ------------------------------------------------------------ rule data from ERPNext (rule_context)
+
+SUBMIT_TOOLS = [{"name": "erp_submit", "risk": "submit",
+                 "parameters": {"doctype": "str", "name": "str"}}]
+
+# Above whatever limit config.yaml sets (the gate reads config.yaml)
+LIMIT = float(get_config()["rules"]["max_amount"])
+PO_DOC = {"name": "PUR-ORD-1", "supplier": "Mühle Schmidt", "grand_total": LIMIT + 500,
+          "items": [{"item_code": "MEHL-550", "qty": 1875, "rate": 0.8}]}
+
+
+def submit_po():
+    return {"tool": "erp_submit", "args": {"doctype": "Purchase Order", "name": "PUR-ORD-1"},
+            "missing_info": [], "valid": True, "confidence": 0.9, "reason": "test"}
+
+
+def test_submit_over_the_limit_escalates_even_on_l3(log):
+    rule_context.set_source(rule_context.StaticSource(
+        documents={("Purchase Order", "PUR-ORD-1"): PO_DOC},
+        submitted_orders={"Mühle Schmidt": 4}))
+    graph, _ = build([[submit_po()] * 5])
+    channel = ScriptedChannel([{"action": "approve"}])
+
+    run_with_escalation(graph, start("L3", available_tools=SUBMIT_TOOLS), CONFIG, lambda p: channel)
+
+    assert channel.payloads[0]["rule_hits"] == ["amount_over_limit"]
+    assert f"{LIMIT + 500:,.2f}" in channel.payloads[0]["rule_details"][0]
+
+
+def test_submit_of_the_own_unchanged_draft_is_not_asked_again(log):
+    rule_context.set_source(rule_context.StaticSource(
+        documents={("Purchase Order", "PUR-ORD-1"): PO_DOC}))
+    step_results = {"step_0": {"status": "completed",
+                               "result": {"created": True, "doctype": "Purchase Order",
+                                          "name": "PUR-ORD-1", "data": PO_DOC}}}
+    graph, _ = build([[submit_po()] * 5])
+
+    result = run_with_escalation(
+        graph, start("L3", available_tools=SUBMIT_TOOLS, step_results=step_results),
+        CONFIG, lambda p: ScriptedChannel([]))
+
+    assert result["status"] == "executed"
+    assert result["governance"]["rules_checked_at_creation"] is True
+
+
+def test_new_supplier_from_erpnext_escalates_on_l3(log):
+    rule_context.set_source(rule_context.StaticSource(submitted_orders={}))
+    graph, _ = build([[po()] * 5])
+    channel = ScriptedChannel([{"action": "approve"}])
+
+    run_with_escalation(graph, start("L3"), CONFIG, lambda p: channel)
+
+    assert channel.payloads[0]["rule_hits"] == ["new_supplier"]
+
+
+def test_unreachable_erpnext_escalates(log):
+    rule_context.set_source(rule_context.StaticSource(error="ERPNext timeout"))
+    graph, _ = build([[po()] * 5])
+    channel = ScriptedChannel([{"action": "approve"}])
+
+    result = run_with_escalation(graph, start("L3"), CONFIG, lambda p: channel)
+
+    assert channel.payloads[0]["rule_hits"] == ["rule_data_unavailable"]
+    assert "ERPNext timeout" in channel.payloads[0]["rule_details"][0]
+    assert "ERPNext timeout" in result["governance"]["rule_data_error"]

@@ -1,0 +1,222 @@
+"""
+Data for the hard rules (Governance/rules.py), loaded right before the check.
+
+The rules need data the prepared action does not carry itself:
+- new_supplier:     is the supplier known? Known = at least
+                    rules.known_supplier_min_orders submitted Purchase Orders.
+- price_deviation:  last purchase rate per item (Item.last_purchase_rate,
+                    maintained by ERPNext when a PO / PR is submitted).
+- every rule on a submit: the action is only {doctype, name}. The document
+                    is loaded, so amount, supplier and prices are checked too.
+
+Rules:
+- Explicit rule data in state["facts"] (tests, scenarios) wins; ERPNext
+  only fills what is missing.
+- The data is used inside the gate only and is NOT written to
+  state["facts"] (those reach the planner prompt as verified facts and
+  persist for the whole chat).
+- Data that does not exist (e.g. no purchase history) -> the rule does not
+  fire. Data that cannot be loaded (ERPNext error) -> error; the gate
+  escalates if rules.fail_closed is set.
+- A document submitted in the same run in which the agent created it,
+  unchanged since then, is not checked again: its creation already went
+  through the rules (avoids asking twice for the same document).
+
+Sources are exchangeable (like the decision_log backends):
+
+    from Governance import rule_context
+    rule_context.set_source(rule_context.StaticSource())   # tests: no ERPNext
+"""
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from Governance.fingerprint import canon
+from Governance.rules import _flat, action_supplier
+
+
+# Fields of a loaded document the rules look at
+HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount")
+ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor")
+
+
+class Source(Protocol):
+    def get_doc(self, doctype: str, name: str) -> dict[str, Any] | None: ...
+    def submitted_orders(self, supplier: str) -> int | None: ...   # None = no information
+    def last_purchase_rates(self, item_codes: list[str]) -> dict[str, float]: ...
+
+
+class ERPNextSource:
+    """Reads via Agent.tools.erpnext_client (imported lazily)."""
+
+    @staticmethod
+    def _client():
+        from Agent.tools import erpnext_client
+        return erpnext_client
+
+    def get_doc(self, doctype, name):
+        return self._client().get_doc(doctype, name)
+
+    def submitted_orders(self, supplier):
+        return int(self._client().get_count(
+            "Purchase Order", [["supplier", "=", supplier], ["docstatus", "=", 1]]))
+
+    def last_purchase_rates(self, item_codes):
+        rows = self._client().get_list(
+            "Item", [["name", "in", list(item_codes)]], ["name", "last_purchase_rate"], 0)
+        return {r.get("name"): r.get("last_purchase_rate") for r in rows or []}
+
+
+class StaticSource:
+    """
+    Fixed data, no ERPNext. For tests and scenario runs.
+    Without submitted_orders it has no information about suppliers, so the
+    supplier rule does not fire (with a dict, a missing supplier counts 0).
+    """
+
+    def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None):
+        self.documents = documents or {}            # {(doctype, name): doc}
+        self.orders = submitted_orders              # {supplier: count} or None
+        self.rates = last_rates or {}               # {item_code: rate}
+        self.error = error                          # simulate an unreachable ERPNext
+        self.calls: list[str] = []
+
+    def _call(self, name):
+        self.calls.append(name)
+        if self.error:
+            raise RuntimeError(self.error)
+
+    def get_doc(self, doctype, name):
+        self._call("get_doc")
+        return self.documents.get((doctype, name))
+
+    def submitted_orders(self, supplier):
+        self._call("submitted_orders")
+        if self.orders is None:
+            return None
+        return self.orders.get(supplier, 0)
+
+    def last_purchase_rates(self, item_codes):
+        self._call("last_purchase_rates")
+        return {c: self.rates[c] for c in item_codes if c in self.rates}
+
+
+_source: Source = ERPNextSource()
+
+
+def set_source(source: Source) -> None:
+    global _source
+    _source = source
+
+
+def get_source() -> Source:
+    return _source
+
+
+@dataclass
+class RuleContext:
+    action: dict[str, Any]                         # what the rules check
+    facts: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None                       # data could not be loaded
+    checked_at_creation: bool = False              # submit of an unchanged own draft
+
+
+# ------------------------------------------------------------------ helpers
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def rule_subject(doc: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a document the rules look at."""
+
+    data = {k: doc[k] for k in HEADER_FIELDS if doc.get(k) is not None}
+    items = [
+        {k: item[k] for k in ITEM_FIELDS if item.get(k) is not None}
+        for item in doc.get("items") or []
+        if isinstance(item, dict)
+    ]
+    if items:
+        data["items"] = items
+    return data
+
+
+def _is_reference(args: dict[str, Any]) -> bool:
+    """Action that names an existing document instead of carrying its data (submit)."""
+    return bool(args.get("doctype")) and bool(args.get("name")) and "data" not in args
+
+
+def unchanged_since_create(
+    step_results: dict[str, Any] | None,
+    doctype: str,
+    name: str,
+    subject: dict[str, Any],
+) -> bool:
+    """True if this run created the document and its rule fields did not change since."""
+
+    for record in (step_results or {}).values():
+        if not isinstance(record, dict) or record.get("status") != "completed":
+            continue
+        result = record.get("result") or {}
+        if result.get("created") and result.get("doctype") == doctype and result.get("name") == name:
+            created = rule_subject(result.get("data") or {})
+            return bool(created) and canon(created) == canon(subject)
+    return False
+
+
+# ------------------------------------------------------------------ main
+
+def build(
+    action: dict[str, Any] | None,
+    risk: str,
+    state: dict[str, Any],
+    cfg: dict[str, Any],
+    source: Source | None = None,
+) -> RuleContext:
+    """Rule subject and rule data for one action (see module doc)."""
+
+    facts = dict(state.get("facts") or {})
+    action = action if isinstance(action, dict) else {}
+
+    if risk == "read":
+        return RuleContext(action, facts)
+
+    source = source or _source
+    rules_cfg = cfg.get("rules") or {}
+    args = action.get("args") if isinstance(action.get("args"), dict) else {}
+
+    try:
+        subject_action = action
+
+        # Submit: load the document, so the rules see amount, supplier and prices.
+        if _is_reference(args):
+            doc = source.get_doc(args["doctype"], args["name"])
+            if not isinstance(doc, dict):
+                raise LookupError(f"{args['doctype']} '{args['name']}' was not found.")
+            subject = rule_subject(doc)
+            if unchanged_since_create(state.get("step_results"), args["doctype"], args["name"], subject):
+                return RuleContext(action, facts, checked_at_creation=True)
+            subject_action = {**action, "args": {"doctype": args["doctype"], "data": subject}}
+
+        flat = _flat(subject_action).get("args") or {}
+
+        supplier = action_supplier(flat)
+        if supplier and rules_cfg.get("escalate_new_supplier") and "known_suppliers" not in facts:
+            minimum = int(rules_cfg.get("known_supplier_min_orders", 1))
+            orders = source.submitted_orders(supplier)
+            if orders is not None:
+                facts["known_suppliers"] = [supplier] if orders >= minimum else []
+
+        codes = sorted({
+            item["item_code"] for item in flat.get("items") or []
+            if isinstance(item, dict) and item.get("item_code") and _number(item.get("rate"))
+        })
+        if codes and rules_cfg.get("max_price_deviation") is not None and "last_prices" not in facts:
+            rates = source.last_purchase_rates(codes)
+            # 0 = no purchase history yet -> no price comparison
+            facts["last_prices"] = {c: float(r) for c, r in rates.items() if _number(r) and r > 0}
+
+        return RuleContext(subject_action, facts)
+
+    except Exception as exc:
+        return RuleContext(action, facts, error=f"{type(exc).__name__}: {exc}")

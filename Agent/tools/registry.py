@@ -9,7 +9,7 @@ AVAILABLE_DOCTYPES: dict[str, list[str]] = {
     "Supplier Group": ["name", "parent_supplier_group", "is_group"],
     "Customer": ["name", "customer_name", "customer_group", "territory", "disabled"],
     "Company": ["name", "company_name", "default_currency", "country"],
-    "Item": ["name", "item_code", "item_name", "item_group", "stock_uom", "disabled"],
+    "Item": ["name", "item_code", "item_name", "item_group", "stock_uom", "last_purchase_rate", "disabled"],
     "Warehouse": ["name", "warehouse_name", "company", "disabled"],
     "Bin": ["name", "item_code", "warehouse", "actual_qty", "reserved_qty", "projected_qty"],
     "Purchase Order": ["name", "supplier", "status", "transaction_date", "grand_total", "docstatus",],

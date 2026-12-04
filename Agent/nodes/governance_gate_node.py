@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from langchain_core.runnables import RunnableConfig
 
-from Governance import decision_log
+from Governance import decision_log, rule_context
 from Governance.confidence import score
 from Governance.config import get_config
 from Governance.fingerprint import INVALID, MISSING, find_reference
@@ -97,9 +97,17 @@ def governance_gate(
         {"name": representative.get("tool")},
     )
 
-    risk = classify_risk(tool_spec, representative.get("args", {}))
-    rule_hits = check_rules(representative, risk, state.get("facts", {}), cfg.get("rules", {}))
-    rule_details = describe_hits(rule_hits, representative, state.get("facts", {}), cfg.get("rules", {}))
+    risk = classify_risk(tool_spec, representative.get("args", {}), cfg)
+
+    # Data for the hard rules from ERPNext (known supplier, last prices, the
+    # document of a submit). Used here only, not written to state["facts"].
+    rules_cfg = cfg.get("rules", {})
+    ctx = rule_context.build(representative, risk, state, cfg)
+    rule_hits = [] if ctx.checked_at_creation else check_rules(ctx.action, risk, ctx.facts, rules_cfg)
+    if ctx.error and rules_cfg.get("fail_closed", True):
+        rule_hits.append("rule_data_unavailable")
+    rule_details = describe_hits(rule_hits, ctx.action,
+                                 {**ctx.facts, "rule_data_error": ctx.error}, rules_cfg)
     level = state.get("autonomy_level") or cfg["default_autonomy_level"]
 
     decision, reason, threshold = decide(scored, risk, rule_hits, level, cfg)
@@ -141,6 +149,9 @@ def governance_gate(
         "risk": risk,
         "autonomy_level": level,
         "trigger": state.get("trigger"),
+        # Context for labelling (Governance/label_tool.py), see sql/003
+        "instruction": state.get("instruction"),
+        "step_description": step.get("description"),
         "n_samples": scored["n"],
         "distribution": scored["distribution"],
         "conf_consistency": scored["conf_consistency"],
@@ -168,15 +179,21 @@ def governance_gate(
             "log_id": log_id,
             "log_error": log_error,
             "proposal": chosen,
+            "winner_key": scored["winner_key"],   # for the label in human_review
             "options": options,
             "step_description": step.get("description"),
             "rule_details": rule_details,
+            "rule_data_error": ctx.error,
+            "rules_checked_at_creation": ctx.checked_at_creation,
         },
         "missing_info": missing,
         "n_requested": 0,
         "status": decision,
         "history": [{"event": "governance_decision", **record,
-                     "log_id": log_id, "log_error": log_error, "timestamp": _now()}],
+                     "log_id": log_id, "log_error": log_error,
+                     "rule_data_error": ctx.error,
+                     "rules_checked_at_creation": ctx.checked_at_creation,
+                     "timestamp": _now()}],
     }
 
 

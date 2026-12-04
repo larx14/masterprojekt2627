@@ -6,7 +6,7 @@ No LLM, ERPNext or database connection is required.
 
 import pytest
 
-from Governance.calibration import auroc, ece, reliability
+from Governance.calibration import auroc, bins_for, brier, ece, reliability, reliability_by_value
 from Governance.confidence import score
 from Governance.config import get_config
 from Governance.fingerprint import INVALID, MISSING, canon, fingerprint
@@ -91,10 +91,34 @@ def test_score_requires_candidates():
     ({"name": "create_doc"}, {"doctype": "Purchase Order"}, "draft"),
     ({"name": "create_doc"}, {"doctype": "Purchase Order", "docstatus": 1}, "submit"),
     ({"name": "submit_doc"}, {}, "submit"),
-    ({"name": "create_doc"}, {"doctype": "Payment Entry"}, "payment"),
+    # Payments: only booking a Payment Entry is a payment (config.yaml payment)
+    ({"name": "create_doc"}, {"doctype": "Payment Entry"}, "draft"),
+    ({"name": "submit_doc"}, {"doctype": "Payment Entry"}, "payment"),
+    ({"name": "erp_create", "risk": "draft"}, {"doctype": "Payment Entry", "data": {}}, "draft"),
+    ({"name": "erp_submit", "risk": "submit"}, {"doctype": "Payment Entry", "name": "ACC-PAY-1"}, "payment"),
+    ({"name": "erp_submit", "risk": "submit"}, {"doctype": "Purchase Invoice", "name": "PI-1"}, "submit"),
+    ({"name": "erp_map_document", "risk": "read"}, {"target_doctype": "Payment Entry"}, "read"),
+    ({"name": "create_payment"}, {}, "payment"),
 ])
 def test_classify_risk(spec, args, expected):
     assert classify_risk(spec, args) == expected
+
+
+def test_payment_classification_follows_the_config():
+    spec, args = {"name": "erp_create", "risk": "draft"}, {"doctype": "Payment Entry"}
+    cfg = {**CFG, "payment": {"doctypes": ["Payment Entry"], "from_risks": ["draft", "submit"]}}
+    assert classify_risk(spec, args, cfg) == "payment"
+    assert classify_risk(spec, args, {**CFG, "payment": {}}) == "draft"
+
+
+def test_invalid_payment_config_is_rejected(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "default_autonomy_level: L2\n"
+        "thresholds: {read: 0, draft: 0.6, submit: 0.8, payment: 1.01}\n"
+        "payment: {from_risks: [read]}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        get_config(path)
 
 
 def test_initial_samples():
@@ -157,6 +181,8 @@ def test_adaptive_sampling_on_disagreement():
     ("L2", "submit", 7, "escalate"),  # 0.7 < 0.8
     ("L2", "submit", 9, "auto"),
     ("L2", "payment", 10, "escalate"),
+    ("L3", "payment", 10, "escalate"),   # until the payment checks (3a) exist
+    ("L1", "payment", 10, "escalate"),
 ])
 def test_autonomy_levels(level, risk, count, expected):
     assert decide(scored(count, 10), risk, [], level, CFG)[0] == expected
@@ -204,6 +230,36 @@ def test_calibration_without_labels():
     assert auroc([{"conf_consistency": 1.0, "correct": True}]) is None
 
 
+def test_reliability_by_value_keeps_0_9_and_1_0_apart():
+    records = (
+        [{"conf_consistency": 1.0, "correct": True}] * 4
+        + [{"conf_consistency": 0.9, "correct": True}] * 2
+        + [{"conf_consistency": 0.9, "correct": False}] * 2
+        + [{"conf_consistency": 0.6, "correct": False}]
+    )
+    bins = reliability_by_value(records)
+    assert [b["value"] for b in bins] == [0.6, 0.9, 1.0]
+    assert [b["count"] for b in bins] == [1, 4, 4]
+    assert bins[1]["accuracy"] == 0.5
+    # fixed tenth bins merge 0.9 and 1.0
+    assert [b["count"] for b in reliability(records)] == [1, 8]
+    # value ECE: (1*0.6 + 4*0.4 + 4*0) / 9
+    assert ece(records, binning="value") == pytest.approx((0.6 + 1.6) / 9)
+
+
+def test_bins_follow_the_signal():
+    records = [{"conf_consistency": 0.7, "conf_verbal": 0.83, "correct": True}]
+    assert bins_for(records, "conf_consistency")[0]["value"] == 0.7
+    assert "value" not in bins_for(records, "conf_verbal")[0]
+
+
+def test_brier_score():
+    records = [{"conf_consistency": 1.0, "correct": True},
+               {"conf_consistency": 0.8, "correct": False}]
+    assert brier(records) == pytest.approx((0 + 0.64) / 2)
+    assert brier([{"conf_consistency": 1.0}]) is None
+
+
 # ---------------------------------------------------------------- chat format
 
 from Governance.chat_format import (  # noqa: E402
@@ -235,6 +291,14 @@ def test_chat_escalation_low_confidence():
                                conf_consistency=0.6,
                                distribution=[{"key": "a", "count": 6}, {"key": "b", "count": 4}]))
     assert "6/10" in text and "not confident enough" in text
+
+
+def test_chat_payment_reason_on_l2_and_l3():
+    for level in ("L2", "L3"):
+        text = format_for_chat(gov(decision="escalate", risk="payment", autonomy_level=level,
+                                   conf_consistency=1.0,
+                                   distribution=[{"key": "a", "count": 5}]))
+        assert "Payments always need approval" in text
 
 
 def test_chat_rule_and_human_actions():
@@ -415,7 +479,7 @@ def test_format_eur():
 
 
 def test_describe_hits_contains_values():
-    rules = CFG["rules"]
+    rules = {**CFG["rules"], "max_amount": 1000}   # fixed limit, independent of config.yaml
     facts = {"known_suppliers": ["Mühle Schmidt"], "last_prices": {"MEHL-550": 0.80}}
 
     (amount,) = describe_hits(["amount_over_limit"], cand(qty=1500), facts, rules)
@@ -477,3 +541,19 @@ def test_chat_after_select_shows_executed_variant():
     other = {**ACTION, "args": {**ACTION["args"], "supplier": "Bio-Mühle"}}
     text = format_for_chat(gov(decision="escalate", human_action="select", final_action=other))
     assert "Bio-Mühle" in text and "Mühle Schmidt" not in text
+
+
+def test_price_rule_compares_per_stock_unit():
+    # 20 € per sack of 25 kg = 0.80 €/kg, same as the last purchase rate per kg
+    action = {"args": {"items": [{"item_code": "MEHL-550", "qty": 2, "rate": 20.0,
+                                  "conversion_factor": 25}]}}
+    facts = {"last_prices": {"MEHL-550": 0.80}}
+    assert check_rules(action, "draft", facts, CFG["rules"]) == []
+    action["args"]["items"][0]["rate"] = 30.0      # 1.20 €/kg = +50 %
+    assert check_rules(action, "draft", facts, CFG["rules"]) == ["price_deviation"]
+
+
+def test_rule_data_unavailable_is_explained():
+    text = describe_hits(["rule_data_unavailable"], {"args": {}},
+                         {"rule_data_error": "RuntimeError: timeout"}, CFG["rules"])
+    assert "could not be loaded" in text[0] and "timeout" in text[0]

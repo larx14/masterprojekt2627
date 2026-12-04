@@ -5,9 +5,13 @@ They cover the weakness of consistency-based confidence:
 an LLM that is consistently wrong still looks confident.
 
 Each rule receives the action, its risk, the business facts
-from the state and the rule configuration, and returns a
-rule id when it fires. Rules without the data they need
-do not fire (no guessing).
+and the rule configuration, and returns a rule id when it fires.
+
+The data the rules need (known suppliers, last purchase rates, the
+document of a submit) is loaded by Governance/rule_context.py.
+Data that does not exist (e.g. no purchase history yet) -> the rule
+does not fire (no guessing). Data that could not be loaded (ERPNext
+error) -> rule_data_unavailable, added by the gate (rules.fail_closed).
 """
 
 from typing import Any, Callable
@@ -52,11 +56,21 @@ def _amount(args: dict[str, Any]) -> float | None:
     return None
 
 
+def action_supplier(args: dict[str, Any] | None) -> str | None:
+    """Supplier of an action: supplier field, or party of a Payment Entry to a supplier."""
+    args = args or {}
+    if args.get("supplier"):
+        return args["supplier"]
+    if args.get("party_type") == "Supplier" and args.get("party"):
+        return args["party"]
+    return None
+
+
 def rule_new_supplier(action, risk, facts, cfg):
     if not cfg.get("escalate_new_supplier"):
         return None
 
-    supplier = action.get("args", {}).get("supplier")
+    supplier = action_supplier(action.get("args", {}))
     known = facts.get("known_suppliers")
 
     if supplier is None or not isinstance(known, list):
@@ -102,6 +116,12 @@ def _price_deviations(action, facts, cfg) -> list[tuple[str, float, float, float
 
         if not isinstance(last, (int, float)) or not isinstance(rate, (int, float)) or last == 0:
             continue
+
+        # last_purchase_rate is per stock unit, rate per purchase unit
+        # (e.g. per sack of 25 kg): compare per stock unit.
+        factor = item.get("conversion_factor")
+        if isinstance(factor, (int, float)) and not isinstance(factor, bool) and factor > 0:
+            rate = rate / factor
 
         deviation = (rate - last) / last
         if abs(deviation) > max_dev:
@@ -164,8 +184,9 @@ def describe_hits(
 
     for hit in hits:
         if hit == "new_supplier":
-            supplier = action.get("args", {}).get("supplier")
-            details.append(f"Supplier {supplier} is not a known supplier yet.")
+            supplier = action_supplier(action.get("args", {}))
+            details.append(f"Supplier {supplier} is not a known supplier yet "
+                           f"(no submitted purchase order).")
 
         elif hit == "amount_over_limit":
             amount = action_amount(action)
@@ -176,6 +197,11 @@ def describe_hits(
             for code, rate, last, deviation in _price_deviations(action, facts, cfg):
                 details.append(f"{code}: price {format_eur(rate)} instead of {format_eur(last)} last time "
                                f"({deviation:+.0%}, allowed is ±{cfg['max_price_deviation']:.0%}).")
+
+        elif hit == "rule_data_unavailable":
+            error = facts.get("rule_data_error") or "unknown error"
+            details.append(f"The data for the rule checks could not be loaded from ERPNext "
+                           f"({error}), so a human has to check.")
 
         else:
             details.append(f"Rule {hit} triggered.")

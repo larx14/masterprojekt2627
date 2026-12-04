@@ -2,7 +2,7 @@
 Decision log: one record per governance decision.
 
 Backends are exchangeable. Default is Postgres (table
-public.decision_log, see sql/001_decision_log.sql);
+public.decision_log, see sql/001-003);
 tests use the in-memory backend.
 
     from Governance import decision_log
@@ -16,7 +16,8 @@ from typing import Any, Protocol
 
 COLUMNS = (
     "process_id", "thread_id", "scenario_id", "step_id", "tool", "risk",
-    "autonomy_level", "trigger", "n_samples", "distribution",
+    "autonomy_level", "trigger", "instruction", "step_description",
+    "n_samples", "distribution",
     "conf_consistency", "conf_verbal", "threshold", "rule_hits",
     "decision", "reason", "chosen_action", "final_action",
     "human_action", "corrected", "correct",

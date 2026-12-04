@@ -389,3 +389,25 @@ def test_real_graph_contains_replanner_and_finalizer():
     # An invalid revised plan goes back to the Replanner, an invalid first plan does not.
     assert real_route({"plan_valid": False, "status": "plan_invalid", "replan_count": 1}) == "replan"
     assert real_route({"plan_valid": False, "status": "plan_invalid", "replan_count": 0}) == "stop"
+
+
+def test_second_replan_gets_the_new_failure_not_the_old_one(monkeypatch):
+    # After the first revision replan_reason still holds the old error;
+    # the new step failed in the Executor with another error.
+    state = {
+        **deepcopy(BASE_STATE),
+        "replan_count": 1,
+        "status": "execution_failed",
+        "execution_error": "RuntimeError: Warehouse 'Stores' not found.",
+    }
+    llm = MockLLM(revised_plan())
+    result = run(monkeypatch, llm, state)
+
+    assert "Warehouse 'Stores' not found" in llm.prompts[0]
+    assert "Item 'Croissant' not found" not in llm.prompts[0]
+    assert "Warehouse 'Stores' not found" in result["replan_reason"]
+
+
+def test_replan_reason_without_a_new_failure_is_kept(monkeypatch):
+    result = run(monkeypatch, MockLLM(revised_plan()))
+    assert result["replan_reason"] == BASE_STATE["replan_reason"]

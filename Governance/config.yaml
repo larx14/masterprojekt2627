@@ -15,11 +15,21 @@ thresholds:
   submit: 0.8
   payment: 1.01       # nie erreichbar -> Zahlungen werden immer eskaliert
 
+# Zahlungen (Risikoklasse payment)
+payment:
+  doctypes:              # DocTypes, deren Buchung eine Zahlung ist
+    - Payment Entry
+  from_risks:            # welche Aktionen auf diese DocTypes als payment gelten:
+    - submit             # nur das Buchen; der Entwurf (draft) bewegt kein Geld
+  escalate_on_l3: true   # auch auf L3 immer Mensch, bis die Zahlungs-Checks (3a) umgesetzt sind
+
 # Harte Regeln (gelten auf jeder Stufe, unabhängig von der Konfidenz)
 rules:
-  max_amount: 1000              # EUR, darüber immer eskalieren
+  max_amount: 5000              # EUR, darüber immer eskalieren
   max_price_deviation: 0.15     # 15 % Abweichung zum letzten Einkaufspreis
   escalate_new_supplier: true
+  known_supplier_min_orders: 1  # bekannt = mind. so viele gebuchte Purchase Orders
+  fail_closed: true             # Regel-Daten nicht ladbar (ERPNext-Fehler) -> eskalieren
 
 # Felder, die für den Fingerprint ignoriert werden (Freitext)
 ignore_fields:

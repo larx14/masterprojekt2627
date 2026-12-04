@@ -44,3 +44,16 @@ def test_render_without_labels_and_empty():
     unlabelled = [{**r, "correct": None} for r in RECORDS]
     assert "Noch keine gelabelten" in render(build_report(unlabelled))
     assert "Keine Entscheidungen" in render(build_report([]))
+
+
+def test_option_1_counts_as_unneeded_escalation_and_brier_is_reported():
+    records = [
+        rec("L2", "escalate", 0.7, True, "select", False),   # option 1 = proposal
+        rec("L2", "escalate", 0.6, False, "select", True),   # other option
+    ]
+    r = build_report(records)
+    assert r["total"]["unneeded_escalation_rate"] == 0.5
+    assert r["calibration"]["conf_consistency"]["binning"] == "value"
+    assert r["calibration"]["conf_consistency"]["brier"] is not None
+    text = render(r)
+    assert "Brier" in text and "0.70" in text

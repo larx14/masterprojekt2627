@@ -189,20 +189,36 @@ def fallback_reasons(state: PlanningState) -> list[str]:
     return parts
 
 
+def failure_reason(state: PlanningState) -> str:
+    """
+    The failure the revised plan has to fix.
+
+    A new failure of the Executor or Evaluator wins over replan_reason:
+    replan_reason still holds the failure of the previous revision, so
+    without this order a second replan would get the old error.
+    Special case: the previously revised plan was rejected by the Plan
+    Validator. Then the failure is still the one from before (replan_reason).
+    """
+
+    if state.get("status") != "plan_invalid":
+        fresh = fallback_reasons(state)
+        if fresh:
+            return " ".join(fresh)
+
+    return (state.get("replan_reason") or "").strip()
+
+
 def collect_reason(state: PlanningState) -> str:
     """
-    Combine the reported failure with the validation
-    errors of a previously revised plan.
+    Combine the failure with the validation errors
+    of a previously revised plan.
     """
 
     parts = []
 
-    reason = (state.get("replan_reason") or "").strip()
-    if reason:
-        parts.append(reason)
-    else:
-        # Special case: Executor and Evaluator do not set replan_reason.
-        parts.extend(fallback_reasons(state))
+    failure = failure_reason(state)
+    if failure:
+        parts.append(failure)
 
     # Special case: a revised plan was rejected by the Plan Validator.
     if state.get("status") == "plan_invalid":
@@ -440,7 +456,8 @@ def replanner(state: PlanningState) -> dict:
         "candidates": [],
         "n_requested": 0,
         "replan_count": attempt,
-        "replan_reason": state.get("replan_reason") or reason,
+        # The failure this revision fixes (not the old one, see failure_reason)
+        "replan_reason": failure_reason(state) or reason,
         "status": "planned",
         "history": [_event(
             "plan_replanned",

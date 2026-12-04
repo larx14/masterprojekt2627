@@ -33,6 +33,7 @@ RULE_LABELS = {
     "new_supplier": "new supplier",
     "amount_over_limit": "amount above the limit",
     "price_deviation": "price differs from the last purchase",
+    "rule_data_unavailable": "rule data could not be loaded",
 }
 
 LEVEL_LABELS = {
@@ -609,7 +610,7 @@ def _escalation_reason(g: dict[str, Any]) -> str:
 
     level = g.get("autonomy_level")
 
-    if level == "L2" and g.get("risk") == "payment":
+    if level in ("L2", "L3") and g.get("risk") == "payment":
         return "Payments always need approval"
 
     if level == "L2" and g.get("threshold") is not None and g.get("conf_consistency") is not None:
@@ -623,6 +624,16 @@ def _escalation_reason(g: dict[str, Any]) -> str:
 
 def _sentence(text: str) -> str:
     return text if text.endswith((".", "!", "?")) else text + "."
+
+
+def executable_options(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    The options shown to the human, in the order they are numbered in the
+    chat (1, 2, 3 ...). Only executable options are shown, so "Option 1" is
+    not always payload["options"][0]. The chat answer parser
+    (services/review_answer.py) uses the same list to map a number back.
+    """
+    return [o for o in payload.get("options") or [] if o.get("executable", True)]
 
 
 def format_escalation(payload: dict[str, Any]) -> str:
@@ -679,8 +690,7 @@ def format_escalation(payload: dict[str, Any]) -> str:
 
     options = [
         {**o, "action": _flat(o.get("action"))}
-        for o in payload.get("options", [])
-        if o.get("executable", True)
+        for o in executable_options(payload)
     ]
     risk = RISK_LABELS.get(payload.get("risk"), payload.get("risk") or "?")
     top_votes = (payload.get("options") or [{}])[0].get("votes")

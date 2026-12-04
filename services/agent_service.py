@@ -11,8 +11,9 @@ import uuid
 from langgraph.types import Command
 
 from Agent.tools.read_tools import get_read_tool_specs
-from Governance.chat_format import format_escalation, numbered_suggestions
+from Governance.chat_format import format_escalation
 from services.activity_service import ActivityService
+from services.review_answer import parse_review_answer
 from config.db_connection import db
 from services.process_service import ProcessService
 from Agent.graph import graph, tool_registry
@@ -80,23 +81,6 @@ RESET_FIELDS = {
     "governance": {},
     "candidates": [],
 }
-
-# --------------------------------------------------
-# Schlüsselwörter für _parse_review_answer()
-# --------------------------------------------------
-# Einfache Regeln statt LLM: schnell, kostenlos und nachvollziehbar.
-# Es wird auf ganze Wörter geprüft (nicht auf Teilstrings), damit z. B.
-# "Japan" nicht als "ja" erkannt wird.
-REJECT_WORDS = (
-    "no", "not", "cancel", "reject", "abort", "stop",
-    "abbrechen", "ablehnen", "nein", "nicht", "stopp",
-)
-APPROVE_WORDS = (
-    "approve", "approved", "yes", "yep", "ok", "okay", "go", "confirm", "confirmed", "sure",
-    "freigeben", "freigabe", "ja", "jo", "jep", "passt", "mach",
-    "darfst", "einverstanden", "klar", "genehmigt", "bestätigen", "bestätige",
-)
-
 
 def _current_step(state: dict):
     plan = state.get("plan") or []
@@ -245,64 +229,6 @@ def _pending_interrupt(config: dict):
     return None
 
 
-def _parse_review_answer(text: str, payload: dict) -> dict:
-    """
-    Übersetzt die freie Chatantwort des Mitarbeiters in das Format,
-    das human_review erwartet (siehe Agent/nodes/human_review_node.py):
-
-        {"action": "approve"}
-        {"action": "select", "index": 1}
-        {"action": "reject", "comment": "..."}
-        {"action": "provide_info", "info": {...}}
-
-    Das Ergebnis wird mit Command(resume=...) an den pausierten Graph
-    übergeben und kommt in human_review als Rückgabewert von interrupt()
-    an.
-
-    Eine unpassende Antwort ist kein Fehler: human_review prüft die
-    Antwort selbst (validate_answer) und ruft bei einem Fehler erneut
-    interrupt() mit einem Hinweis auf -> die Frage erscheint nochmal im
-    Chat (max. 3 Versuche, danach gilt der Schritt als abgelehnt).
-    """
-
-    # In Kleinbuchstaben und einzelne Wörter zerlegen
-    lowered = text.strip().lower()
-    words = lowered.replace(",", " ").replace(".", " ").replace("!", " ").split()
-
-    # 1. Ablehnen zuerst prüfen, damit "nicht freigeben" oder
-    #    "nein, nicht machen" nicht als Freigabe gewertet wird.
-    if any(w in REJECT_WORDS for w in words):
-        return {"action": "reject", "comment": text}
-
-    # 2. Hat das Governance Gate fehlende Angaben gemeldet (needs_human),
-    #    ist approve nicht erlaubt. Die Antwort wird als zusätzliche
-    #    Information weitergegeben; human_review schreibt sie in facts
-    #    und der Schritt wird im action_preparer neu vorbereitet.
-    #    Zeigt die Frage nummerierte Vorschläge (1., 2., ...), wählt eine
-    #    reine Zahl den passenden Vorschlag, z. B. "1" -> item_code RM-001.
-    if payload.get("type") == "needs_human":
-        choices = numbered_suggestions(payload.get("suggestions"))
-        if len(words) == 1 and words[0].isdigit() and 1 <= int(words[0]) <= len(choices):
-            field, value = choices[int(words[0]) - 1]
-            return {"action": "provide_info", "info": {field: value}}
-        return {"action": "provide_info", "info": {"answer": text}}
-
-    # 3. Eine Zahl wählt eine der angebotenen Optionen, z. B. "2" oder
-    #    "Option 2". Im Chat zählen wir ab 1, im Code ab 0 -> -1.
-    for w in words:
-        if w.isdigit():
-            return {"action": "select", "index": int(w) - 1}
-
-    # 4. Zustimmung, z. B. "ja", "freigeben", "passt", "darfst du machen"
-    #    startswith("freig") fängt auch Tippfehler wie "freigebe" ab.
-    if any(w in APPROVE_WORDS or w.startswith("freig") for w in words):
-        return {"action": "approve"}
-
-    # 5. Nicht erkannt -> bewusst ungültige Aktion, damit human_review
-    #    mit einem Hinweis erneut nachfragt.
-    return {"action": "unknown", "comment": text}
-
-
 class AgentService:
 
     @staticmethod
@@ -333,7 +259,7 @@ class AgentService:
             # human_review gibt interrupt() dann diese Antwort zurück.
             # Es wird KEIN neuer Plan erstellt, der gespeicherte State
             # (Plan, erledigte Schritte ...) bleibt erhalten.
-            graph_input = Command(resume=_parse_review_answer(instruction, payload))
+            graph_input = Command(resume=parse_review_answer(instruction, payload))
 
             # Aktuellen State laden, damit Statuszeile und Executor-
             # Meldungen sofort die richtigen Schrittbeschreibungen kennen.

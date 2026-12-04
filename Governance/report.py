@@ -8,7 +8,9 @@ Terminal report for the decision log.
     python -m Governance.report --json
 
 Works without labels (decision, escalation and correction rates).
-Accuracy, ECE and AUROC appear once records have 'correct' set.
+Accuracy, ECE, Brier and AUROC appear once records have 'correct' set
+(labels: human_review automatically, Governance.label_tool manually).
+The curve as PNG: python -m Governance.plot
 """
 
 import argparse
@@ -17,7 +19,7 @@ import sys
 from collections import Counter
 from typing import Any
 
-from Governance.calibration import auroc, ece, reliability
+from Governance.calibration import auroc, bins_for, binning_for, brier, ece
 
 
 FIELDS = (
@@ -32,10 +34,8 @@ METHODS = (("conf_consistency", "Konsistenz"), ("conf_verbal", "Selbsteinschätz
 
 # ------------------------------------------------------------------ data
 
-def fetch(level=None, scenario=None, since=None, risk=None, include_read=False):
-    """Load records from Postgres (public.decision_log)."""
-
-    from config.db_connection import db
+def build_where(level=None, scenario=None, since=None, risk=None, include_read=False):
+    """WHERE conditions and parameters for the filters (shared with label_tool)."""
 
     where, params = [], []
 
@@ -49,6 +49,16 @@ def fetch(level=None, scenario=None, since=None, risk=None, include_read=False):
         where.append("risk = %s"); params.append(risk)
     if not include_read:
         where.append("coalesce(risk, '') <> 'read'")
+
+    return where, params
+
+
+def fetch(level=None, scenario=None, since=None, risk=None, include_read=False):
+    """Load records from Postgres (public.decision_log)."""
+
+    from config.db_connection import db
+
+    where, params = build_where(level, scenario, since, risk, include_read)
 
     query = f"SELECT {', '.join(FIELDS)} FROM public.decision_log"
     if where:
@@ -80,9 +90,10 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "auto_rate": _rate(sum(r.get("decision") == "auto" for r in records), n),
         "escalation_rate": _rate(len(escalated), n),
         "correction_rate": _rate(sum(bool(r.get("corrected")) for r in reviewed), len(reviewed)),
-        # escalations a human approved unchanged
+        # escalations where the human let the proposal run unchanged
+        # (approve or option 1, i.e. corrected is False)
         "unneeded_escalation_rate": _rate(
-            sum(r.get("human_action") == "approve" for r in esc_reviewed), len(esc_reviewed)),
+            sum(r.get("corrected") is False for r in esc_reviewed), len(esc_reviewed)),
         "n_labelled": len(labelled),
         "accuracy": _rate(sum(bool(r["correct"]) for r in labelled), len(labelled)),
         # wrong actions executed without a human
@@ -106,8 +117,10 @@ def build_report(records: list[dict[str, Any]]) -> dict[str, Any]:
         "decisions": dict(Counter(r.get("decision") for r in records)),
         "calibration": {
             field: {
-                "bins": reliability(records, field),
-                "ece": ece(records, field),
+                "binning": binning_for(field),
+                "bins": bins_for(records, field),
+                "ece": ece(records, field, binning=binning_for(field)),
+                "brier": brier(records, field),
                 "auroc": auroc(records, field),
             }
             for field, _ in METHODS
@@ -126,6 +139,12 @@ def _pct(value):
 
 def _num(value, digits=3):
     return "–" if value is None else f"{value:.{digits}f}"
+
+
+def _bin_label(b):
+    if "value" in b:
+        return f"{b['value']:.2f}"
+    return f"{b['bin_low']:.1f}–{b['bin_high']:.1f}"
 
 
 def _table(headers, rows):
@@ -181,9 +200,10 @@ def render(report: dict[str, Any], filters: str = "") -> str:
     else:
         for field, label in METHODS:
             cal = report["calibration"][field]
-            out.append(f"\n{label}:  ECE {_num(cal['ece'])}   AUROC {_num(cal['auroc'])}")
+            out.append(f"\n{label}:  ECE {_num(cal['ece'])}   Brier {_num(cal['brier'])}   "
+                       f"AUROC {_num(cal['auroc'])}")
             rows = [
-                [f"{b['bin_low']:.1f}–{b['bin_high']:.1f}", _num(b["mean_confidence"], 2),
+                [_bin_label(b), _num(b["mean_confidence"], 2),
                  _pct(b["accuracy"]), b["count"],
                  f"{b['accuracy'] - b['mean_confidence']:+.2f}"]
                 for b in cal["bins"]
@@ -192,21 +212,29 @@ def render(report: dict[str, Any], filters: str = "") -> str:
                        if rows else "keine Werte")
         out.append("\nAbweichung < 0: überkonfident, > 0: unterkonfident.")
 
-    out.append("\nLegende: unnötig esk. = eskaliert, aber unverändert freigegeben; "
+    out.append("\nLegende: unnötig esk. = eskaliert, aber unverändert ausgeführt (Freigabe oder Option 1); "
                "unentdeckt falsch = autonom ausgeführt und falsch.")
     return "\n".join(out)
 
 
 # ------------------------------------------------------------------ cli
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="Governance-Report aus decision_log")
+def add_filter_args(parser, include_read=True):
+    """Filter arguments shared by report, plot and label_tool."""
+
     parser.add_argument("--level", choices=["L1", "L2", "L3"])
     parser.add_argument("--scenario", help="Präfix der scenario_id, z. B. bp-")
     parser.add_argument("--since", help="ab Datum, z. B. 2026-12-01")
     parser.add_argument("--risk", choices=["read", "draft", "submit", "payment"])
-    parser.add_argument("--include-read", action="store_true",
-                        help="auch reine Lese-Aktionen einbeziehen")
+    if include_read:
+        parser.add_argument("--include-read", action="store_true",
+                            help="auch reine Lese-Aktionen einbeziehen")
+    return parser
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Governance-Report aus decision_log")
+    add_filter_args(parser)
     parser.add_argument("--json", action="store_true", help="Ausgabe als JSON")
     args = parser.parse_args(argv)
 

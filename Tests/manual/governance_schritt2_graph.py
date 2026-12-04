@@ -28,11 +28,14 @@ from langgraph.graph import END, START, StateGraph
 from Agent.nodes.governance_gate_node import governance_gate, route_after_governance
 from Agent.nodes.human_review_node import human_review, route_after_review
 from Agent.state import PlanningState
-from Governance import decision_log
+from Governance import decision_log, rule_context
 from Governance.channels import EscalationChannel, run_with_escalation
 from Governance.chat_format import RISK_LABELS, RULE_LABELS, format_escalation, format_for_chat
 from Governance.config import get_config
 from Governance.state_fields import GovernanceFields
+
+# The scenarios bring their own rule data (FACTS): never ask ERPNext here.
+rule_context.set_source(rule_context.StaticSource())
 
 
 class State(PlanningState, GovernanceFields, total=False):
@@ -94,7 +97,7 @@ SZENARIEN = {
             tools=tool("create_purchase_order", "draft"),
             runden=[[po(rate=0.95)] * 5]),
     8: dict(name="Zahlung 400 €, 5/5 einig",
-            erwartung="L2: Eskalation (payment immer) | L3: auto",
+            erwartung="L1-L3: Eskalation (payment immer, auf L3 bis die Zahlungs-Checks 3a umgesetzt sind)",
             tools=tool("create_payment_entry", "payment"),
             runden=[[payment()] * 5]),
 }
@@ -180,7 +183,8 @@ def _explain(payload, threshold):
     if len(options) > 1 and options[0].get("votes") == options[1].get("votes"):
         return f"Gleichstand zwischen den beiden besten Varianten ({options[0]['votes']} zu {options[1]['votes']})."
     if risk == "payment":
-        return "Zahlungen werden auf L2 immer eskaliert (Schwelle 1.01 ist nicht erreichbar)."
+        return ("Zahlungen werden immer eskaliert (L2: Schwelle 1.01 ist nicht erreichbar; "
+                "L3: payment.escalate_on_l3 bis die Zahlungs-Checks umgesetzt sind)."
     if conf is not None and threshold is not None:
         return (f"Konfidenz {conf:.2f} ({votes}) liegt unter der Schwelle {threshold:.2f} "
                 f"für Risiko '{risk}'.")

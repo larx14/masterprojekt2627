@@ -45,7 +45,7 @@ class PlanningState(GovernanceFields, total=False):
 
     # Replanning
     replan_count: int                   # Number of plan revisions so far (max. 2)
-    replan_reason: str                  # Why the plan must be revised, set by the Evaluator
+    replan_reason: str                  # Failure the current revision fixes, set by the Replanner (Finalizer shows it)
 
     # Execution
     execution_error: str

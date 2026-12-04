@@ -38,4 +38,9 @@ def get_config(path: str | Path | None = None) -> dict[str, Any]:
     if missing:
         raise ValueError(f"Missing thresholds for: {missing}")
 
+    payment = cfg.get("payment") or {}
+    unknown = [r for r in payment.get("from_risks") or [] if r not in RISK_LEVELS or r == "read"]
+    if unknown:
+        raise ValueError(f"payment.from_risks contains invalid risk levels: {unknown}")
+
     return cfg

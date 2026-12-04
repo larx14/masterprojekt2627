@@ -48,7 +48,8 @@ check("get_list",                      "read",    classify_risk({"name": "get_li
 check("create_purchase_order",         "draft",   classify_risk({"name": "create_purchase_order"}, {}))
 check("insert mit docstatus 1",        "submit",  classify_risk({"name": "insert_doc"}, {"docstatus": 1}))
 check("submit_purchase_order",         "submit",  classify_risk({"name": "submit_purchase_order"}, {}))
-check("Doctype Payment Entry",         "payment", classify_risk({"name": "insert_doc"}, {"doctype": "Payment Entry"}))
+check("Payment Entry als Entwurf",     "draft",   classify_risk({"name": "insert_doc"}, {"doctype": "Payment Entry"}))
+check("Payment Entry buchen",          "payment", classify_risk({"name": "submit_doc"}, {"doctype": "Payment Entry"}))
 check("explizites risk im Tool gewinnt", "submit", classify_risk({"name": "get_x", "risk": "submit"}, {}))
 
 # ---------------------------------------------------------------

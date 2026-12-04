@@ -10,7 +10,9 @@ Decisions:
 Autonomy levels:
 - L1 assisted:   every write action needs approval
 - L2 calibrated: risk-based confidence thresholds + hard rules
-- L3 autonomous: only hard rules escalate
+- L3 autonomous: only hard rules escalate; payments escalate as long
+                 as config.yaml payment.escalate_on_l3 is set (until the
+                 payment checks are implemented)
 """
 
 from typing import Any
@@ -67,6 +69,12 @@ def decide(
         return "escalate", "L1: every write action requires approval.", threshold
 
     if level == "L3":
+        if risk == "payment" and (cfg.get("payment") or {}).get("escalate_on_l3"):
+            return (
+                "escalate",
+                "L3: payments need approval until the payment checks are implemented.",
+                threshold,
+            )
         return "auto", "L3: autonomous execution.", threshold
 
     if scored["tie"]:
