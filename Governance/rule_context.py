@@ -4,8 +4,13 @@ Data for the hard rules (Governance/rules.py), loaded right before the check.
 The rules need data the prepared action does not carry itself:
 - new_supplier:     is the supplier known? Known = at least
                     rules.known_supplier_min_orders submitted Purchase Orders.
-- price_deviation:  last purchase rate per item (Item.last_purchase_rate,
-                    maintained by ERPNext when a PO / PR is submitted).
+- price_deviation:  the usual price per item of the action's supplier: its
+                    price list, else its last submitted Purchase Order
+                    (Agent/tools/buying_tools.py, supplier_prices; team
+                    decision 04.12.: compare with the supplier's price, not
+                    with the last purchase from any supplier). Sources
+                    without supplier prices (tests): last purchase rate per
+                    item (Item.last_purchase_rate).
 - every rule on a submit: the action is only {doctype, name}. The document
                     is loaded, so amount, supplier and prices are checked too.
 
@@ -44,6 +49,8 @@ class Source(Protocol):
     def get_doc(self, doctype: str, name: str) -> dict[str, Any] | None: ...
     def submitted_orders(self, supplier: str) -> int | None: ...   # None = no information
     def last_purchase_rates(self, item_codes: list[str]) -> dict[str, float]: ...
+    def supplier_prices(self, supplier: str, item_codes: list[str]) -> dict[str, float] | None: ...
+    # None = this source has no supplier prices -> last_purchase_rates
 
 
 class ERPNextSource:
@@ -66,6 +73,10 @@ class ERPNextSource:
             "Item", [["name", "in", list(item_codes)]], ["name", "last_purchase_rate"], 0)
         return {r.get("name"): r.get("last_purchase_rate") for r in rows or []}
 
+    def supplier_prices(self, supplier, item_codes):
+        from Agent.tools.buying_tools import supplier_prices
+        return supplier_prices(supplier, list(item_codes))
+
 
 class StaticSource:
     """
@@ -74,10 +85,12 @@ class StaticSource:
     supplier rule does not fire (with a dict, a missing supplier counts 0).
     """
 
-    def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None):
+    def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None,
+                 supplier_rates=None):
         self.documents = documents or {}            # {(doctype, name): doc}
         self.orders = submitted_orders              # {supplier: count} or None
         self.rates = last_rates or {}               # {item_code: rate}
+        self.supplier_rates = supplier_rates        # {supplier: {item_code: rate}} or None
         self.error = error                          # simulate an unreachable ERPNext
         self.calls: list[str] = []
 
@@ -99,6 +112,13 @@ class StaticSource:
     def last_purchase_rates(self, item_codes):
         self._call("last_purchase_rates")
         return {c: self.rates[c] for c in item_codes if c in self.rates}
+
+    def supplier_prices(self, supplier, item_codes):
+        if self.supplier_rates is None:
+            return None
+        self._call("supplier_prices")
+        prices = self.supplier_rates.get(supplier) or {}
+        return {c: prices[c] for c in item_codes if c in prices}
 
 
 _source: Source = ERPNextSource()
@@ -212,8 +232,15 @@ def build(
             if isinstance(item, dict) and item.get("item_code") and _number(item.get("rate"))
         })
         if codes and rules_cfg.get("max_price_deviation") is not None and "last_prices" not in facts:
-            rates = source.last_purchase_rates(codes)
-            # 0 = no purchase history yet -> no price comparison
+            # The supplier's price (price list, else its last order); sources
+            # without supplier prices: the last purchase rate of the item
+            lookup = getattr(source, "supplier_prices", None)
+            rates = lookup(supplier, codes) if supplier and lookup else None
+            if rates is not None:
+                facts["price_basis"] = supplier
+            else:
+                rates = source.last_purchase_rates(codes)
+            # 0 / missing = no price known -> no price comparison
             facts["last_prices"] = {c: float(r) for c, r in rates.items() if _number(r) and r > 0}
 
         return RuleContext(subject_action, facts)

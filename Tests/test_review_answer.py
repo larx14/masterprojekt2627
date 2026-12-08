@@ -94,9 +94,20 @@ def test_missing_info_number_selects_a_suggestion():
 
 
 @pytest.mark.parametrize("text", ["nicht 10, sondern 15 kg", "no idea, take Mühle Schmidt",
-                                  "RM-001", "nicht das erste", "5"])
+                                  "nicht das erste", "5",
+                                  # several suggestions or a negation: no choice
+                                  "flour", "RM-001 oder RM-002", "nicht RM-001"])
 def test_missing_info_text_is_information(text):
     assert parse_review_answer(text, MISSING) == {"action": "provide_info", "info": {"answer": text}}
+
+
+@pytest.mark.parametrize("text, item", [
+    ("RM-001", "RM-001"), ("rm-002", "RM-002"), ("1. RM-001 (Wheat Flour 550)", "RM-001"),
+    ("Wheat Flour 550", "RM-001"), ("rye", "RM-002"), ("the rye flour please", "RM-002"),
+])
+def test_missing_info_id_or_name_selects_a_suggestion(text, item):
+    # Bug 04.12.: "RM-001" was passed on as free text and the same question came again
+    assert parse_review_answer(text, MISSING) == {"action": "provide_info", "info": {"item_code": item}}
 
 
 @pytest.mark.parametrize("text", ["abbrechen", "cancel", "nein", "abbrechen bitte", "Stopp!"])

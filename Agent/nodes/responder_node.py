@@ -41,6 +41,14 @@ Rules:
   If Process contains a PROCESS PLAYBOOK, "Next:" names the next stage from it.
 - Values in chosen_by_employee were chosen or confirmed by the employee in
   this conversation (e.g. after a question). Do not question them or ask about them again.
+- If the agent chose a value itself because the employee did not name it
+  (item from erp_buying_options, supplier and price from its offers, a number
+  from erp_next_number), add one line "Chosen:" that says what and why, e.g.
+  "Chosen: RM-001 (Wheat Flour Type 550), ordered most often; Rhineland Mill GmbH,
+  cheapest at 0.60 EUR per kg; invoice number KF-INV-4202, next after KF-INV-4201".
+  Only name choices that were really used in a created document. Values the
+  employee named or picked (instruction, chosen_by_employee) are no choices of
+  the agent: do not list them under "Chosen:".
 - If information is missing or the run was aborted: explain briefly and ask a concrete question.
 - If the message is not a task (small talk, a statement): respond naturally
   instead of treating it as an order.

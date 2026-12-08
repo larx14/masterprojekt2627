@@ -30,6 +30,11 @@ from Agent.tools.erp_map import (
     run_map_tool,
 )
 
+from Agent.tools.buying_tools import (
+    get_buying_tool_specs,
+    run_buying_tool,
+)
+
 
 def _register_group(
     registry: ToolRegistry,
@@ -103,6 +108,14 @@ def create_tool_registry() -> ToolRegistry:
         registry,
         get_map_tool_specs(),
         run_map_tool,
+    )
+
+    # Read-only helpers for purchasing decisions (item, supplier, price,
+    # next invoice number / payment reference), see buying_tools.py
+    _register_group(
+        registry,
+        get_buying_tool_specs(),
+        run_buying_tool,
     )
 
     return registry

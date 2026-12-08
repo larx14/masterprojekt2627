@@ -32,7 +32,7 @@ RISK_LABELS = {
 RULE_LABELS = {
     "new_supplier": "new supplier",
     "amount_over_limit": "amount above the limit",
-    "price_deviation": "price differs from the last purchase",
+    "price_deviation": "price differs from the supplier's price",
     "rule_data_unavailable": "rule data could not be loaded",
 }
 
@@ -50,6 +50,8 @@ TOOL_VERBS = {
     "erp_search": "Search",
     "erp_get": "Read",
     "erp_count": "Count",
+    "erp_buying_options": "Find buying options",
+    "erp_next_number": "Find the next number",
 }
 
 
@@ -414,6 +416,15 @@ def collect_suggestions(
         seen_fields.add(field)
 
         marker, label = SUGGESTION_SOURCES[field]
+
+        # How often each record was ordered (erp_buying_options): the item
+        # ordered most often is listed first and the count is shown.
+        ordered = {}
+        for r in records:
+            times = r.get("times_ordered")
+            if r.get("name") and isinstance(times, int) and not isinstance(times, bool):
+                ordered[str(r["name"])] = max(ordered.get(str(r["name"]), 0), times)
+
         values, ids = [], set()
         for r in records:
             if marker not in r or not r.get("name") or r["name"] in ids:
@@ -421,7 +432,17 @@ def collect_suggestions(
             ids.add(r["name"])
             name, display = str(r["name"]), r.get(marker)
             text = f"{name} ({display})" if display and str(display) not in name else name
-            values.append({"id": name, "text": text})
+            value = {"id": name, "text": text}
+            if display:
+                value["label"] = str(display)
+            if name in ordered:
+                times = ordered[name]
+                value["text"] += (f", ordered {times} time{'s' if times != 1 else ''}"
+                                  if times else ", not ordered yet")
+            values.append(value)
+
+        if ordered:
+            values.sort(key=lambda v: -ordered.get(v["id"], -1))
 
         if values:
             suggestions.append({

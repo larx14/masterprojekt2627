@@ -194,8 +194,12 @@ def describe_hits(
                            f"of {format_eur(float(cfg['max_amount']))}.")
 
         elif hit == "price_deviation":
+            # price_basis: the supplier whose price the rate was compared with
+            # (Governance/rule_context.py); without it: the last purchase price
+            basis = facts.get("price_basis")
+            usual = f"at {basis}" if basis else "last time"
             for code, rate, last, deviation in _price_deviations(action, facts, cfg):
-                details.append(f"{code}: price {format_eur(rate)} instead of {format_eur(last)} last time "
+                details.append(f"{code}: price {format_eur(rate)} instead of {format_eur(last)} {usual} "
                                f"({deviation:+.0%}, allowed is ±{cfg['max_price_deviation']:.0%}).")
 
         elif hit == "rule_data_unavailable":

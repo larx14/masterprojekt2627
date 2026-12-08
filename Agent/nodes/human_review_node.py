@@ -171,6 +171,10 @@ def human_review(state: dict[str, Any]) -> dict:
                        "correct": correct,
                        "human_comment": answer.get("comment"),
                        "final_action": action,
+                       # The employee's answer to missing information (e.g.
+                       # {"item_code": "RM-001"}); the Action Preparer applies
+                       # it to this step (Agent/employee_choices.py)
+                       "provided_info": answer.get("info") if kind == "provide_info" else None,
                        "log_update_error": log_update_error},
         "status": status,
         "history": [{

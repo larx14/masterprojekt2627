@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from Agent.models import ExecutionCondition
 from Agent.state import PlanningState
+from Agent.write_checks import questions_before_write
 
 
 ConditionResult = Literal["true", "false", "unknown"]
@@ -146,6 +147,13 @@ def evaluate_execution_condition(
     return evaluate_all([all_result, any_result])
 
 
+def _is_write_step(state: PlanningState, step: dict[str, Any]) -> bool:
+    """True if the step's tool writes to ERPNext (risk other than read)."""
+    spec = next((t for t in state.get("available_tools") or []
+                 if isinstance(t, dict) and t.get("name") == step.get("tool")), None)
+    return bool(spec) and spec.get("risk") not in (None, "read")
+
+
 def condition_evaluator(state: PlanningState) -> dict:
     """
     Determine whether the current plan step should
@@ -227,6 +235,26 @@ def condition_evaluator(state: PlanningState) -> dict:
         step.get("execution_condition"),
         step_results
     )
+
+    # Before a write step: deterministic checks of the looked-up data
+    # (Agent/write_checks.py). A problem stops the run with a question for
+    # the employee before anything is written, on every autonomy level.
+    if result == "true" and _is_write_step(state, step):
+        questions = questions_before_write(state)
+        if questions:
+            return {
+                "condition_result": "unknown",
+                "condition_reason": "Question before a write step: " + " ".join(questions),
+                "prepared_action": {},
+                "missing_info": questions,
+                "status": "needs_human",
+                "history": [{
+                    "event": "write_check_failed",
+                    "step_id": step_id,
+                    "questions": questions,
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                }]
+            }
 
     reason = {
         "true": "The execution condition is satisfied.",

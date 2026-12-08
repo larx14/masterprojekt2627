@@ -21,12 +21,14 @@ payment:
     - Payment Entry
   from_risks:            # welche Aktionen auf diese DocTypes als payment gelten:
     - submit             # nur das Buchen; der Entwurf (draft) bewegt kein Geld
-  escalate_on_l3: true   # auch auf L3 immer Mensch, bis die Zahlungs-Checks (3a) umgesetzt sind
+  escalate_on_l3: false  # L3 bucht Zahlungen selbst (Team-Entscheidung 04.12., wie Folie 14);
+                         # true = auch auf L3 immer Mensch, z. B. bis die Zahlungs-Checks (3a) umgesetzt sind
 
 # Harte Regeln (gelten auf jeder Stufe, unabhängig von der Konfidenz)
 rules:
   max_amount: 5000              # EUR, darüber immer eskalieren
-  max_price_deviation: 0.15     # 15 % Abweichung zum letzten Einkaufspreis
+  max_price_deviation: 0.15     # 15 % Abweichung (nach oben oder unten) zum Preis des Lieferanten:
+                                # seine Preisliste, sonst seine letzte Bestellung (Team-Entscheidung 04.12.)
   escalate_new_supplier: true
   known_supplier_min_orders: 1  # bekannt = mind. so viele gebuchte Purchase Orders
   fail_closed: true             # Regel-Daten nicht ladbar (ERPNext-Fehler) -> eskalieren

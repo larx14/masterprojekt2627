@@ -18,7 +18,8 @@ from Agent.models import PreparedAction
 from Agent.state import PlanningState
 from config.llm_connection import get_deepseek
 
-from Agent.playbooks import playbook_defaults, playbook_for_state
+from Agent.employee_choices import apply_choices, choices_for_step, choices_from_candidates
+from Agent.playbooks import playbook_choices, playbook_defaults, playbook_for_state
 from Governance.config import get_config
 from Governance.risk import initial_samples
 
@@ -49,6 +50,15 @@ KNOWN BUSINESS FACTS:
 
 COMPANY DEFAULTS (from the process playbook):
 {defaults}
+
+AUTONOMY LEVEL:
+{level}
+
+CHOICE RULES (from the process playbook, for this autonomy level):
+{choices}
+
+EMPLOYEE CHOICES (picked by the employee from a list for this step):
+{employee_choices}
 
 EXISTING ERP DOCUMENTS:
 {artifacts}
@@ -117,16 +127,37 @@ RULES:
     STEP contain the full request. Numbers in such an answer select
     options from a list, they are never quantities.
 
-18. If a previous search returned several records that fit and the
-    instruction or KNOWN BUSINESS FACTS do not say which one is meant
-    (e.g. three kinds of flour), do not pick one yourself. Report it in
-    missing_info and start the entry with the field name, e.g.
-    "item_code: several items match 'flour'". The employee then chooses
-    from the list.
+18. If a previous search returned several records that fit and neither
+    the instruction, EMPLOYEE CHOICES nor KNOWN BUSINESS FACTS say which
+    one is meant (e.g. three kinds of flour), follow the CHOICE RULES for
+    "item":
+    - If they say to ask the employee (or there are no CHOICE RULES): do
+      not pick one yourself. Report it in missing_info and start the entry
+      with the field name, e.g. "item_code: several items match 'flour'".
+      The employee then chooses from the list.
+    - If they say to take the item ordered most often: use the row with
+      most_likely true from erp_buying_options.
 
 19. COMPANY DEFAULTS are company rules (e.g. the standard warehouse).
     Use them when the instruction and the plan step give no other
     value. They are not invented values (rules 5 and 6 do not apply).
+
+20. Supplier and price: a supplier or price the employee names always
+    wins. Never replace a supplier the employee named by another one (not
+    by the cheapest, not by the default_supplier), also not if it was not
+    found. Otherwise follow the CHOICE RULES: the supplier is
+    cheapest_supplier of the chosen item from erp_buying_options, the rate
+    is the rate of that supplier's offer (if it has no offer: list_rate).
+    These values were looked up, they are not invented (rules 5, 6 and 8
+    do not apply). For erp_map the supplier goes into mapping_args.
+
+21. bill_no (supplier invoice number) and reference_no (payment
+    reference): a number the employee gives always wins. Otherwise use
+    the result "name" of the erp_next_number step for that field. It was
+    looked up, it is not invented.
+
+22. EMPLOYEE CHOICES are binding for this step: use them and never report
+    these fields as missing.
 
 OUTPUT REQUIREMENTS:
 
@@ -282,6 +313,27 @@ def to_candidate(
     }
 
 
+def _revalidated(
+    candidate: dict[str, Any],
+    tool_name: str,
+    parameters: dict[str, str],
+) -> dict[str, Any]:
+    """Validate a candidate again after apply_choices() filled in a choice."""
+
+    if "choices_applied" not in candidate:
+        return candidate
+
+    errors = []
+    if candidate.get("tool") != tool_name:
+        errors.append(
+            f"Tool mismatch: expected '{tool_name}', "
+            f"received '{candidate.get('tool')}'."
+        )
+    errors.extend(validate_arguments(candidate.get("args") or {}, parameters))
+
+    return {**candidate, "valid": not errors, "errors": errors}
+
+
 def action_preparer(state: PlanningState) -> dict[str, Any]:
     """
     Generate action candidates for the current plan step.
@@ -385,6 +437,20 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         pydantic_object=PreparedAction
     )
 
+    # Autonomy level (as in the Governance Gate) and what the agent may
+    # decide itself on it (playbook choices, e.g. take the item ordered most
+    # often on L2/L3, ask on L1).
+    level = state.get("autonomy_level") or cfg["default_autonomy_level"]
+    playbook = playbook_for_state(state)
+    choices = playbook_choices(playbook, level)
+
+    # Values the employee picked from a list for this step (after a question).
+    # When the gate asks for more samples, the earlier samples carry them.
+    employee_choices = (
+        choices_for_step(state, step.get("id"))
+        or choices_from_candidates(existing)
+    )
+
     prompt = ACTION_PREPARER_PROMPT.format(
         instruction=state.get("instruction", ""),
         goal=state.get("goal", ""),
@@ -392,7 +458,10 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         tool=_dump(selected_tool),
         today=datetime.now(timezone.utc).date().isoformat(),
         facts=_dump(state.get("facts") or {}),
-        defaults=_dump(playbook_defaults(playbook_for_state(state))) or "None",
+        defaults=_dump(playbook_defaults(playbook)) or "None",
+        level=level,
+        choices=_dump(choices) if choices else "None",
+        employee_choices=_dump(employee_choices) if employee_choices else "None",
         artifacts=_dump(state.get("artifacts") or {}),
         step_results=_dump(
             state.get("step_results") or {}
@@ -433,6 +502,15 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
             )
 
         new_candidates.append(candidate)
+
+    # The employee's choice is binding: a sample that still reports the
+    # chosen field as missing gets the chosen value (Agent/employee_choices.py).
+    if employee_choices:
+        new_candidates = [
+            {**_revalidated(apply_choices(candidate, employee_choices), tool_name, parameters),
+             "employee_choices": employee_choices}
+            for candidate in new_candidates
+        ]
 
     return {
         "candidates": existing + new_candidates,

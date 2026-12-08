@@ -181,11 +181,17 @@ def test_adaptive_sampling_on_disagreement():
     ("L2", "submit", 7, "escalate"),  # 0.7 < 0.8
     ("L2", "submit", 9, "auto"),
     ("L2", "payment", 10, "escalate"),
-    ("L3", "payment", 10, "escalate"),   # until the payment checks (3a) exist
+    ("L3", "payment", 10, "auto"),       # config payment.escalate_on_l3: false (team decision 04.12.)
     ("L1", "payment", 10, "escalate"),
 ])
 def test_autonomy_levels(level, risk, count, expected):
     assert decide(scored(count, 10), risk, [], level, CFG)[0] == expected
+
+
+def test_l3_payment_switch():
+    # payment.escalate_on_l3: true -> a human approves payments on L3 too
+    cfg = {**CFG, "payment": {**CFG["payment"], "escalate_on_l3": True}}
+    assert decide(scored(10, 10), "payment", [], "L3", cfg)[0] == "escalate"
 
 
 def test_hard_rules_escalate_on_every_level():

@@ -14,6 +14,9 @@ compared as whole words, so "Japan" is not read as "ja".
 Missing information (type needs_human):
 - only a cancel word ("abbrechen", "cancel", "nein") -> reject
 - only a number from the suggestion list            -> that value
+- the ID or the name of exactly one suggestion
+  ("RM-001", "1. RM-001 (Wheat Flour 550)", "rye")  -> that value
+  (not with a negation: "nicht RM-001")
 - anything else (also "nicht 10, sondern 15 kg")    -> the text as information
 
 Escalation:
@@ -90,6 +93,49 @@ def _choice(words: list[str]) -> int | None:
     return None
 
 
+def _label(value: dict[str, Any]) -> str:
+    """Display name of a suggestion: 'RM-001 (Wheat Flour 550)' -> 'Wheat Flour 550'."""
+
+    if value.get("label"):
+        return str(value["label"])
+    match = re.search(r"\((.+?)\)", str(value.get("text") or ""))
+    return match.group(1) if match else ""
+
+
+def _named_suggestion(text: str, words: list[str],
+                      suggestions: list[dict[str, Any]] | None) -> tuple[str, str] | None:
+    """
+    (field, id) of the one suggestion the answer names by its ID or by its
+    name, else None. Several matches or a negation -> None.
+    """
+
+    if any(w in NEGATION_WORDS for w in words):
+        return None
+
+    lowered = (text or "").strip().lower()
+    answer = lowered.strip(" .!?,;:")
+    by_id, by_name = set(), set()
+
+    for suggestion in suggestions or []:
+        for value in suggestion.get("values") or []:
+            vid = str(value.get("id") or "")
+            if not vid:
+                continue
+            if re.search(rf"(?<![\w-]){re.escape(vid.lower())}(?![\w-])", lowered):
+                by_id.add((suggestion["field"], vid))
+            label = _label(value).lower()
+            if (label and len(answer) >= 3 and re.search(r"[a-zäöüß]", answer)
+                    and (answer in label or label in lowered)):
+                by_name.add((suggestion["field"], vid))
+
+    for found in (by_id, by_name):
+        if len(found) == 1:
+            return next(iter(found))
+        if found:
+            return None
+    return None
+
+
 def parse_review_answer(text: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Answer for human_review from the chat text (see module doc)."""
 
@@ -105,6 +151,11 @@ def parse_review_answer(text: str, payload: dict[str, Any]) -> dict[str, Any]:
         choices = numbered_suggestions(payload.get("suggestions"))
         if len(words) == 1 and words[0].isdigit() and 1 <= int(words[0]) <= len(choices):
             field, value = choices[int(words[0]) - 1]
+            return {"action": "provide_info", "info": {field: value}}
+
+        named = _named_suggestion(text, words, payload.get("suggestions"))
+        if named:
+            field, value = named
             return {"action": "provide_info", "info": {field: value}}
 
         return {"action": "provide_info", "info": {"answer": text}}
