@@ -3,6 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from services.log_service import LogService
 from services.process_service import ProcessService, VALID_STATUSES
 
 
@@ -43,6 +44,36 @@ def get_all_processes():
             status_code=500,
             detail="Processes could not be loaded."
         )
+
+
+@router.get("/activity")
+def get_all_activity():
+    """
+    State of every chat for the process list (spinner / waiting sign):
+    {process_id: {"running": bool, "state": "running" | "waiting_email" |
+    "waiting_user" | "idle"}}. Defined before /{process_id}.
+    """
+    from services.agent_service import AgentService
+
+    try:
+        ids = [str(row[0]) for row in ProcessService.get_all_processes()]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Processes could not be loaded: {e}")
+
+    result = {}
+    for process_id in ids:
+        activity = AgentService.activity(process_id)
+        waiting = activity.get("waiting") or {}
+        if activity.get("running"):
+            state = "running"
+        elif waiting.get("auto") == "email":
+            state = "waiting_email"
+        elif waiting:
+            state = "waiting_user"
+        else:
+            state = "idle"
+        result[process_id] = {"running": bool(activity.get("running")), "state": state}
+    return result
 
 
 @router.post("")
@@ -107,6 +138,32 @@ def get_process(process_id: str):
         )
 
 
+@router.delete("/{process_id}")
+def delete_process(process_id: str):
+    """
+    Deletes the process and everything belonging to it in Supabase: chat,
+    decision log, document registry, invoice e-mails and the agent state.
+    Documents in ERPNext stay. Not while the agent is working (409).
+    """
+    from services.activity_service import ActivityService
+
+    if not ProcessService.get_process(process_id):
+        raise HTTPException(status_code=404, detail="Process not found")
+
+    # Blocks new runs (chat, invoice e-mail) while deleting.
+    if not ActivityService.try_start(process_id, "Lösche …"):
+        raise HTTPException(status_code=409, detail="Der Agent arbeitet noch an diesem Prozess.")
+
+    try:
+        deleted = ProcessService.delete_process(process_id)
+    except Exception as e:
+        ActivityService.finish(process_id)
+        raise HTTPException(status_code=500, detail=f"Process could not be deleted: {e}")
+
+    ActivityService.forget(process_id)
+    return {"deleted": True, "rows": deleted}
+
+
 @router.patch("/{process_id}/status")
 def update_process_status(process_id: str, data: StatusUpdate):
     new_status = (data.status or "").strip().upper()
@@ -141,3 +198,13 @@ def update_process_status(process_id: str, data: StatusUpdate):
             status_code=500,
             detail="Status could not be updated."
         )
+
+@router.get("/{process_id}/log")
+def get_technical_log(process_id: str):
+    """Technical log of the chat: agent history + decision_log (services/log_service.py)."""
+    try:
+        return LogService.get_log(process_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid process id.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Log could not be loaded: {e}")

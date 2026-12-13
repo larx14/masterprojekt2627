@@ -52,3 +52,9 @@ zstandard==0.25.0
 fastapi
 uvicorn
 matplotlib
+langgraph
+pytest
+pypdf
+reportlab
+langchain-openai
+langchain-anthropic

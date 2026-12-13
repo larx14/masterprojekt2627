@@ -39,7 +39,6 @@ BASE_STATE = {
         }
     ],
     "facts": {},
-    "artifacts": {},
     "step_results": {},
     "history": []
 }

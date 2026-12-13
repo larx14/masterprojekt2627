@@ -1,20 +1,20 @@
 
 """
-Implement the Finalizer Node.
+Finalizer Node: summarizes every run (outcome, steps, decisions).
 
-The node summarizes every run and closes the process.
-It does not call an LLM, so the summary cannot invent results.
+Deterministic, no LLM call, so the summary cannot invent results. The
+Responder writes the chat answer from it.
+
+The status in public.process_list is NOT changed here: a chat is one
+process that runs many times (e.g. order today, goods receipt next
+week), and the frontend uses this status for ACTIVE / INACTIVE.
 """
 
-import logging
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
 from Agent.state import PlanningState
-
-
-logger = logging.getLogger(__name__)
 
 
 FINISHED_STATUSES = ("completed", "skipped")
@@ -32,15 +32,6 @@ HUMAN_LABELS = {
     "edit": "corrected",
     "reject": "rejected",
     "provide_info": "information provided",
-}
-
-# Process status in public.process_list per outcome.
-# Special case: "incomplete" is stored as CANCELLED (no own status yet).
-PROCESS_STATUS = {
-    "completed": "COMPLETED",
-    "incomplete": "CANCELLED",
-    "rejected": "CANCELLED",
-    "aborted": "CANCELLED",
 }
 
 
@@ -71,6 +62,11 @@ def determine_outcome(
 
     if state.get("status") == "rejected":
         return "rejected"
+
+    # The employee stopped the process while the agent waited for the
+    # goods or the invoice (event_wait_node). Nothing failed.
+    if state.get("status") == "wait_cancelled":
+        return "stopped"
 
     return "aborted"
 
@@ -225,6 +221,8 @@ def build_message(
                 f"{reason}. Please check.")
     elif outcome == "rejected":
         head = "Process ended: " + (reason or "rejected.")
+    elif outcome == "stopped":
+        head = "Process stopped: " + (reason or "stopped by the employee.")
     else:
         head = "Process aborted: " + (reason or "unknown reason.")
 
@@ -269,17 +267,6 @@ def build_message(
     return "\n".join(lines)
 
 
-def _update_process_status(process_id: str, status: str) -> None:
-    """
-    Write the final status into public.process_list.
-    """
-
-    # Import lazily, the process manager connects to the database on import.
-    from Process.process_manager import update_status
-
-    update_status(process_id, status)
-
-
 def finalizer(state: PlanningState) -> dict:
     """
     Summarize the run and close the process.
@@ -308,28 +295,6 @@ def finalizer(state: PlanningState) -> dict:
         "message": build_message(outcome, goal, reason, steps, counts),
     }
 
-    # Closing the process must not fail because of the database.
-    # Special case: without a process_id there is no database update.
-    process_id = state.get("process_id")
-    process_status = PROCESS_STATUS[outcome]
-    db_error = None
-
-    if process_id:
-        try:
-            _update_process_status(process_id, process_status)
-        except Exception as exc:
-            db_error = f"{type(exc).__name__}: {exc}"
-
-            # Special case: database error. Logged as a warning so it is
-            # not silently lost, the run still ends normally.
-            logger.warning(
-                "Finalizer could not save status %s for process %s: %s",
-                process_status, process_id, db_error
-            )
-
-    final_result["process_status"] = process_status if process_id else None
-    final_result["process_status_error"] = db_error
-
     # Return LangGraph state updates.
     return {
         "final_result": final_result,
@@ -340,9 +305,7 @@ def finalizer(state: PlanningState) -> dict:
             "outcome": outcome,
             "reason": reason,
             "last_status": state.get("status"),
-            "process_id": process_id,
-            "process_status": final_result["process_status"],
-            "process_status_error": db_error,
+            "process_id": state.get("process_id"),
             "timestamp": _now(),
         }]
     }

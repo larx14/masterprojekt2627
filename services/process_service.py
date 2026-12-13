@@ -65,6 +65,20 @@ class ProcessService:
         return result[0] if result else None
 
     @staticmethod
+    def delete_process(process_id):
+        """
+        Deletes the process with all its data in Supabase (see
+        delete_process_data) and the agent state (LangGraph checkpoints).
+        """
+
+        deleted = delete_process_data(process_id)
+
+        from config.db_connection import get_checkpointer
+        get_checkpointer().delete_thread(str(process_id))
+        deleted["checkpoints"] = 1
+        return deleted
+
+    @staticmethod
     def update_status(process_id, status):
         """Aktualisiert den Prozessstatus und gibt den neuen Status zurück."""
 
@@ -85,3 +99,39 @@ class ProcessService:
 
         # result ist leer, wenn keine Zeile aktualisiert wurde
         return result[0][0] if result else None
+
+# Tables with data of a process (column process_id). Missing tables (e.g.
+# sql/004 not run yet) are skipped. public.process_list comes last.
+PROCESS_TABLES = (
+    "public.chat_messages",
+    "public.decision_log",
+    "public.process_documents",
+    "public.inbound_invoices",
+)
+
+
+def delete_process_data(process_id: str) -> dict[str, int]:
+    """
+    Deletes a process and all its data in one transaction:
+    chat messages, decision log, document registry, invoice e-mails and
+    the process itself. Returns the number of deleted rows per table.
+    The agent state in the checkpointer is deleted separately
+    (ProcessService.delete_process). ERPNext documents stay untouched.
+    """
+
+    from config.db_connection import get_pool
+
+    deleted: dict[str, int] = {}
+    with get_pool().connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cursor:
+                for table in PROCESS_TABLES:
+                    cursor.execute("SELECT to_regclass(%s) IS NOT NULL AS exists", (table,))
+                    if not cursor.fetchone()["exists"]:
+                        continue
+                    cursor.execute(f"DELETE FROM {table} WHERE process_id = %s", (process_id,))
+                    deleted[table] = cursor.rowcount
+
+                cursor.execute("DELETE FROM public.process_list WHERE id = %s", (process_id,))
+                deleted["public.process_list"] = cursor.rowcount
+    return deleted

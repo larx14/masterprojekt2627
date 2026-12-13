@@ -184,7 +184,7 @@ def _explain(payload, threshold):
         return f"Gleichstand zwischen den beiden besten Varianten ({options[0]['votes']} zu {options[1]['votes']})."
     if risk == "payment":
         return ("Zahlungen werden immer eskaliert (L2: Schwelle 1.01 ist nicht erreichbar; "
-                "L3: payment.escalate_on_l3 bis die Zahlungs-Checks umgesetzt sind)."
+                "L3: payment.escalate_on_l3 bis die Zahlungs-Checks umgesetzt sind).")
     if conf is not None and threshold is not None:
         return (f"Konfidenz {conf:.2f} ({votes}) liegt unter der Schwelle {threshold:.2f} "
                 f"für Risiko '{risk}'.")

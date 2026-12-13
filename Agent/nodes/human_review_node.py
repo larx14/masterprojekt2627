@@ -158,10 +158,18 @@ def human_review(state: dict[str, Any]) -> dict:
         except Exception as exc:
             log_update_error = f"{type(exc).__name__}: {exc}"
 
+    # Rejected supplier invoice (three-way match): not the end of the
+    # process. Nothing is booked, the employee clarifies it with the
+    # supplier and the agent waits for a corrected invoice.
+    disputed = (action is None and facts is None
+                and "invoice_mismatch" in (g.get("rule_hits") or []))
+
     if action is not None:
         status = "approved"
     elif facts is not None:
         status = "info_provided"
+    elif disputed:
+        status = "invoice_disputed"
     else:
         status = "rejected"
 
@@ -191,12 +199,36 @@ def human_review(state: dict[str, Any]) -> dict:
     if facts is not None:
         update.update({"facts": facts, "candidates": [], "missing_info": []})
 
+    if disputed:
+        update.update(_dispute(state))
+
     return update
+
+
+def _dispute(state: dict[str, Any]) -> dict[str, Any]:
+    """Back to the waiting point of the invoice, without the rejected invoice."""
+
+    from Agent.playbooks import playbook_for_state, stage_for_step
+    from Agent.texts import t
+
+    facts = dict(state.get("facts") or {})
+    invoice = facts.pop("invoice", None) or {}
+    plan, index = state.get("plan") or [], state.get("current_step", 0)
+    stage = stage_for_step(playbook_for_state(state), plan[index] if 0 <= index < len(plan) else None)
+
+    return {
+        "facts": facts,
+        "waited_stages": [s for s in state.get("waited_stages") or [] if not stage or s != stage["id"]],
+        "wait_note": t("invoice_disputed", bill_no=invoice.get("bill_no") or ""),
+        "candidates": [],
+        "n_requested": 0,
+        "prepared_action": {},
+    }
 
 
 def route_after_review(
     state: dict[str, Any]
-) -> Literal["execute", "prepare", "stop"]:
+) -> Literal["execute", "prepare", "wait", "stop"]:
 
     status = state.get("status")
 
@@ -204,4 +236,6 @@ def route_after_review(
         return "execute"
     if status == "info_provided":
         return "prepare"
+    if status == "invoice_disputed":
+        return "wait"                  # back to the waiting point (corrected invoice)
     return "stop"

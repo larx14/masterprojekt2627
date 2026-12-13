@@ -21,9 +21,13 @@ COLUMNS = (
     "conf_consistency", "conf_verbal", "threshold", "rule_hits",
     "decision", "reason", "chosen_action", "final_action",
     "human_action", "corrected", "correct",
+    "sampling_mode", "sample_models",
 )
 
-JSON_COLUMNS = {"distribution", "rule_hits", "chosen_action", "final_action"}
+JSON_COLUMNS = {"distribution", "rule_hits", "chosen_action", "final_action", "sample_models"}
+
+# Added by sql/005. Without the migration the record is written without them.
+OPTIONAL_COLUMNS = {"sampling_mode", "sample_models"}
 UPDATABLE = {"final_action", "human_action", "corrected", "correct"}
 
 
@@ -72,6 +76,15 @@ class PostgresBackend:
         return value
 
     def write(self, record):
+        try:
+            return self._insert(record)
+        except Exception as exc:
+            # sql/005 not run yet: write the decision without the new columns
+            if "does not exist" in str(exc) and any(c in record for c in OPTIONAL_COLUMNS):
+                return self._insert({k: v for k, v in record.items() if k not in OPTIONAL_COLUMNS})
+            raise
+
+    def _insert(self, record):
         columns = [c for c in COLUMNS if c in record]
         values = [self._value(c, record[c]) for c in columns]
         placeholders = ", ".join(["%s"] * len(columns))

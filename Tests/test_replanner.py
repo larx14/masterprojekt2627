@@ -240,15 +240,15 @@ def test_facts_from_a_human_are_passed_on(monkeypatch):
     # A human may have provided missing information via Human Review.
     state = {**deepcopy(BASE_STATE),
              "facts": {"quantity": 5, "delivery_date": "2026-11-24"},
-             "artifacts": {"customer": "CUST-0001"}}
+             "documents": {"Sales Order": {"name": "SO-0001", "docstatus": 0}}}
     llm = MockLLM(revised_plan())
     run(monkeypatch, llm, state)
 
     prompt = llm.prompts[0]
     assert '"quantity": 5' in prompt
     assert '"delivery_date": "2026-11-24"' in prompt
-    assert "KNOWN BUSINESS FACTS" in prompt
-    assert "EXISTING ERP DOCUMENTS" in prompt
+    assert "KNOWN FACTS" in prompt
+    assert "Sales Order: SO-0001 (draft)" in prompt
 
 
 def test_no_facts_are_shown_as_none(monkeypatch):
@@ -256,7 +256,8 @@ def test_no_facts_are_shown_as_none(monkeypatch):
     run(monkeypatch, llm)
 
     prompt = llm.prompts[0]
-    assert "KNOWN BUSINESS FACTS (confirmed, e.g. provided by a human):\nNone" in prompt
+    assert "KNOWN FACTS (confirmed by the employee):\nNone" in prompt
+    assert "DOCUMENTS OF THIS PROCESS (created earlier in this chat):\nNone" in prompt
 
 
 def test_validation_errors_of_a_revised_plan_are_passed_on(monkeypatch):

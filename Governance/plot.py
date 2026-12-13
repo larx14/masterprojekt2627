@@ -148,7 +148,7 @@ def main(argv=None):
     parser.add_argument("--out", help="Zieldatei (Standard: reports/calibration_<Zeit>.png)")
     args = parser.parse_args(argv)
 
-    records = fetch(args.level, args.scenario, args.since, args.risk)
+    records = fetch(args.level, args.scenario, args.since, args.risk, mode=args.mode)
 
     filters = ", ".join(f"{k}={v}" for k, v in vars(args).items() if v and k != "out")
     out = args.out or REPORT_DIR / f"calibration_{datetime.now():%Y-%m-%d_%H%M}.png"

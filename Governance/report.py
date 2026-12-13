@@ -34,7 +34,7 @@ METHODS = (("conf_consistency", "Konsistenz"), ("conf_verbal", "Selbsteinschätz
 
 # ------------------------------------------------------------------ data
 
-def build_where(level=None, scenario=None, since=None, risk=None, include_read=False):
+def build_where(level=None, scenario=None, since=None, risk=None, include_read=False, mode=None):
     """WHERE conditions and parameters for the filters (shared with label_tool)."""
 
     where, params = [], []
@@ -49,16 +49,19 @@ def build_where(level=None, scenario=None, since=None, risk=None, include_read=F
         where.append("risk = %s"); params.append(risk)
     if not include_read:
         where.append("coalesce(risk, '') <> 'read'")
+    if mode:
+        # Records from before sql/005 have no sampling_mode: they were "single".
+        where.append("coalesce(sampling_mode, 'single') = %s"); params.append(mode)
 
     return where, params
 
 
-def fetch(level=None, scenario=None, since=None, risk=None, include_read=False):
+def fetch(level=None, scenario=None, since=None, risk=None, include_read=False, mode=None):
     """Load records from Postgres (public.decision_log)."""
 
     from config.db_connection import db
 
-    where, params = build_where(level, scenario, since, risk, include_read)
+    where, params = build_where(level, scenario, since, risk, include_read, mode)
 
     query = f"SELECT {', '.join(FIELDS)} FROM public.decision_log"
     if where:
@@ -226,6 +229,8 @@ def add_filter_args(parser, include_read=True):
     parser.add_argument("--scenario", help="Präfix der scenario_id, z. B. bp-")
     parser.add_argument("--since", help="ab Datum, z. B. 2026-12-01")
     parser.add_argument("--risk", choices=["read", "draft", "submit", "payment"])
+    parser.add_argument("--mode", choices=["single", "ensemble"],
+                        help="nur Entscheidungen dieses Sampling-Modus (config.yaml sampling.mode)")
     if include_read:
         parser.add_argument("--include-read", action="store_true",
                             help="auch reine Lese-Aktionen einbeziehen")
@@ -238,7 +243,7 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="Ausgabe als JSON")
     args = parser.parse_args(argv)
 
-    records = fetch(args.level, args.scenario, args.since, args.risk, args.include_read)
+    records = fetch(args.level, args.scenario, args.since, args.risk, args.include_read, args.mode)
     report = build_report(records)
 
     if args.json:

@@ -16,24 +16,20 @@ from langchain_core.output_parsers import PydanticOutputParser
 
 from Agent.models import PreparedAction
 from Agent.state import PlanningState
-from config.llm_connection import get_deepseek
+from config.llm_connection import get_chat_model, get_deepseek, structured_method
 
+from Agent.context import format_documents, format_facts
 from Agent.employee_choices import apply_choices, choices_for_step, choices_from_candidates
 from Agent.playbooks import playbook_choices, playbook_defaults, playbook_for_state
 from Governance.config import get_config
 from Governance.risk import initial_samples
+from Governance.sampling import model_spec, plan_models
 
 
-# llm = get_deepseek()
+ACTION_PREPARER_PROMPT = """You are the Action Preparer of an ERPNext AI agent.
+Prepare the arguments for exactly one tool call: the CURRENT PLAN STEP.
 
-
-ACTION_PREPARER_PROMPT = """
-You are the Action Preparer of a generic ERPNext AI agent.
-
-Your responsibility is to prepare the arguments for exactly
-one tool invocation based on a validated execution plan.
-
-EMPLOYEE INSTRUCTION:
+EMPLOYEE MESSAGE:
 {instruction}
 
 BUSINESS GOAL:
@@ -42,26 +38,25 @@ BUSINESS GOAL:
 CURRENT PLAN STEP:
 {step}
 
-SELECTED TOOL SPECIFICATION:
+TOOL SPECIFICATION:
 {tool}
 
-KNOWN BUSINESS FACTS:
+KNOWN FACTS (confirmed by the employee; "employee_notes" holds what the
+employee wrote when confirming an event, e.g. a received quantity or an
+invoice number; "invoice" is the supplier's invoice received by e-mail):
 {facts}
 
-COMPANY DEFAULTS (from the process playbook):
-{defaults}
-
-AUTONOMY LEVEL:
-{level}
-
-CHOICE RULES (from the process playbook, for this autonomy level):
-{choices}
-
-EMPLOYEE CHOICES (picked by the employee from a list for this step):
+EMPLOYEE CHOICES FOR THIS STEP (picked from a list, binding):
 {employee_choices}
 
-EXISTING ERP DOCUMENTS:
-{artifacts}
+COMPANY DEFAULTS (process playbook):
+{defaults}
+
+CHOICE RULES (process playbook):
+{choices}
+
+DOCUMENTS OF THIS PROCESS:
+{documents}
 
 RESULTS OF PREVIOUS STEPS:
 {step_results}
@@ -70,101 +65,42 @@ TODAY:
 {today}
 
 RULES:
+1. Use the tool of the current step with exactly the parameter names of
+   its specification and no other arguments. Do not execute anything,
+   do not evaluate conditions, do not change the plan.
+2. Where values come from, in this order:
+   a) EMPLOYEE CHOICES and values the employee named (message, KNOWN
+      FACTS, employee_notes) always win;
+   b) results of previous steps and DOCUMENTS OF THIS PROCESS;
+   c) COMPANY DEFAULTS;
+   d) CHOICE RULES (e.g. the item ordered most often, the cheapest
+      supplier and its rate from erp_buying_options, the next number from
+      erp_next_number).
+   These values are looked up or company rules, not invented.
+3. Never replace a supplier the employee named by another one (not by
+   the cheapest, not by a default supplier), also not if it was not
+   found. For erp_map the supplier goes into mapping_args.
+4. Do not invent or guess anything else (IDs, item codes, suppliers,
+   quantities, prices, dates, document names). Report every value you
+   cannot determine in missing_info, starting with the field name, e.g.
+   "item_code: several items match 'flour'". Never report a field that
+   EMPLOYEE CHOICES give.
+5. Dates without a year are in the current year. Without a date use TODAY.
+   Supplier invoice ("invoice" in KNOWN FACTS): for the Purchase Invoice
+   take bill_no and bill_date from it. Take quantities and rates from the
+   Purchase Receipt / Purchase Order as usual, never from the invoice: the
+   governance gate compares them with the invoice (three-way match).
+6. Name searches (erp_search): translate German terms to English and
+   filter the display field with "like" and a short keyword, e.g.
+   [["item_name", "like", "%flour%"]]. Use ID fields (item_code, name)
+   only for values that look like IDs ("RM-001").
+7. The message can be a short answer to a question ("flour 3,
+   warehouse 1"). Then goal and step hold the request; the numbers select
+   options from a list, they are never quantities.
+8. reason: briefly where the values come from. confidence: your
+   self-assessment between 0 and 1 (not a guarantee).
 
-1. Prepare arguments exclusively for the tool specified
-   in the current plan step.
-
-2. Use the exact tool name and parameter names from
-   the selected tool specification.
-
-3. Use only information explicitly provided in the
-   instruction or available in the supplied context.
-
-4. Prefer verified results from previous steps when
-   selecting ERPNext identifiers and document references.
-
-5. Do not invent customer identifiers, item codes,
-   suppliers, quantities, prices, dates, document
-   names, or any other business data.
-
-6. Do not invent default values unless they are
-   explicitly defined in the available information.
-
-7. If required arguments cannot be determined,
-   report them in missing_info.
-
-8. Do not guess missing argument values.
-
-9. Include only arguments defined by the tool specification.
-
-10. Briefly explain the source and justification
-    of the selected argument values in reason.
-
-11. Report your confidence as a value between 0 and 1.
-    This is a self-assessment, not a guarantee of correctness.
-
-12. Do not execute the tool.
-
-13. Do not evaluate execution conditions.
-    Conditional execution is handled by a downstream component.
-
-14. Do not modify the plan or select another plan step.
-
-
-15. Dates without a year refer to the current year (see TODAY).
-    If no transaction or posting date is given, use TODAY.
-
-16. Search steps by name (erp_search): ERPNext master data is in
-    English. Translate German terms first (e.g. "Mehl" -> "flour") and
-    filter the display field with "like" and a short keyword, e.g.
-    [["item_name", "like", "%flour%"]] or
-    [["supplier_name", "like", "%mill%"]].
-    Use ID fields (item_code, name) only for values that look like
-    IDs (e.g. "RM-001" or "Raw Materials Store - MP").
-
-17. The EMPLOYEE INSTRUCTION can be only a short answer to a question
-    (e.g. "flour 3, warehouse 1"). Then BUSINESS GOAL and CURRENT PLAN
-    STEP contain the full request. Numbers in such an answer select
-    options from a list, they are never quantities.
-
-18. If a previous search returned several records that fit and neither
-    the instruction, EMPLOYEE CHOICES nor KNOWN BUSINESS FACTS say which
-    one is meant (e.g. three kinds of flour), follow the CHOICE RULES for
-    "item":
-    - If they say to ask the employee (or there are no CHOICE RULES): do
-      not pick one yourself. Report it in missing_info and start the entry
-      with the field name, e.g. "item_code: several items match 'flour'".
-      The employee then chooses from the list.
-    - If they say to take the item ordered most often: use the row with
-      most_likely true from erp_buying_options.
-
-19. COMPANY DEFAULTS are company rules (e.g. the standard warehouse).
-    Use them when the instruction and the plan step give no other
-    value. They are not invented values (rules 5 and 6 do not apply).
-
-20. Supplier and price: a supplier or price the employee names always
-    wins. Never replace a supplier the employee named by another one (not
-    by the cheapest, not by the default_supplier), also not if it was not
-    found. Otherwise follow the CHOICE RULES: the supplier is
-    cheapest_supplier of the chosen item from erp_buying_options, the rate
-    is the rate of that supplier's offer (if it has no offer: list_rate).
-    These values were looked up, they are not invented (rules 5, 6 and 8
-    do not apply). For erp_map the supplier goes into mapping_args.
-
-21. bill_no (supplier invoice number) and reference_no (payment
-    reference): a number the employee gives always wins. Otherwise use
-    the result "name" of the erp_next_number step for that field. It was
-    looked up, it is not invented.
-
-22. EMPLOYEE CHOICES are binding for this step: use them and never report
-    these fields as missing.
-
-OUTPUT REQUIREMENTS:
-
-Return a single JSON object matching the schema below.
-Do not include additional explanations.
-
-JSON SCHEMA:
+Return one JSON object matching this schema, nothing else:
 {schema}
 """
 
@@ -334,6 +270,38 @@ def _revalidated(
     return {**candidate, "valid": not errors, "errors": errors}
 
 
+def _structured(model_name: str, temperature: float, cfg: dict[str, Any]):
+    """Structured-output client for one model of the catalog."""
+
+    spec = model_spec(cfg, model_name)
+    if spec.get("provider") == "deepseek" and spec.get("model", "deepseek-chat") == "deepseek-chat" \
+            and not spec.get("api_key_env"):
+        llm = get_deepseek(temperature=temperature)      # the default (mocked in tests)
+    else:
+        llm = get_chat_model(spec, temperature)
+    return llm.with_structured_output(PreparedAction, method=structured_method(spec), include_raw=True)
+
+
+def _sample(models: list[str], prompt: str, temperature: float, cfg: dict[str, Any]) -> list:
+    """
+    One response per sample, in the order of models. The samples of one
+    model run as one batch. An error (e.g. missing API key) becomes an
+    invalid sample of that model, the others still count.
+    """
+
+    responses: list[Any] = [None] * len(models)
+    for model in dict.fromkeys(models):
+        positions = [i for i, m in enumerate(models) if m == model]
+        try:
+            results = _structured(model, temperature, cfg).batch(
+                [prompt] * len(positions), return_exceptions=True)
+        except Exception as exc:
+            results = [exc] * len(positions)
+        for position, result in zip(positions, results):
+            responses[position] = result
+    return responses
+
+
 def action_preparer(state: PlanningState) -> dict[str, Any]:
     """
     Generate action candidates for the current plan step.
@@ -437,12 +405,9 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         pydantic_object=PreparedAction
     )
 
-    # Autonomy level (as in the Governance Gate) and what the agent may
-    # decide itself on it (playbook choices, e.g. take the item ordered most
-    # often on L2/L3, ask on L1).
-    level = state.get("autonomy_level") or cfg["default_autonomy_level"]
+    # The same on every autonomy level: the level is only used in the gate.
     playbook = playbook_for_state(state)
-    choices = playbook_choices(playbook, level)
+    choices = playbook_choices(playbook)
 
     # Values the employee picked from a list for this step (after a question).
     # When the gate asks for more samples, the earlier samples carry them.
@@ -456,39 +421,24 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         goal=state.get("goal", ""),
         step=_dump(step),
         tool=_dump(selected_tool),
-        today=datetime.now(timezone.utc).date().isoformat(),
-        facts=_dump(state.get("facts") or {}),
-        defaults=_dump(playbook_defaults(playbook)) or "None",
-        level=level,
-        choices=_dump(choices) if choices else "None",
+        facts=format_facts(state),
         employee_choices=_dump(employee_choices) if employee_choices else "None",
-        artifacts=_dump(state.get("artifacts") or {}),
-        step_results=_dump(
-            state.get("step_results") or {}
-        ),
+        defaults=_dump(playbook_defaults(playbook)) if playbook else "None",
+        choices=_dump(choices) if choices else "None",
+        documents=format_documents(state),
+        step_results=_dump(state.get("step_results") or {}),
+        today=datetime.now(timezone.utc).date().isoformat(),
         schema=parser.get_format_instructions(),
     )
 
-    try:
-        structured_llm = get_deepseek(
-            temperature=temperature
-        ).with_structured_output(
-            PreparedAction,
-            method="json_mode",
-            include_raw=True,
-        )
-
-        responses = structured_llm.batch(
-            [prompt] * n,
-            return_exceptions=True,
-        )
-
-    except Exception as exc:
-        responses = [exc] * n
+    # Which model prepares which sample: the same model ("single") or
+    # several models in turn ("ensemble"), see Governance/sampling.py.
+    models = plan_models(cfg, start=len(existing), n=n)
+    responses = _sample(models, prompt, temperature, cfg)
 
     new_candidates = []
 
-    for response in responses:
+    for model, response in zip(models, responses):
         if isinstance(response, dict):
             candidate = to_candidate(
                 response,
@@ -501,7 +451,7 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
                 f"{type(response).__name__}: {response}",
             )
 
-        new_candidates.append(candidate)
+        new_candidates.append({**candidate, "model": model})
 
     # The employee's choice is binding: a sample that still reports the
     # chosen field as missing gets the chosen value (Agent/employee_choices.py).
@@ -523,6 +473,13 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
                 step_id=step["id"],
                 n=len(new_candidates),
                 total_candidates=len(existing) + len(new_candidates),
+                models=models,
+                # Why samples failed, per model (e.g. missing API key,
+                # unknown model name): shown in the technical log
+                errors_by_model={
+                    c["model"]: "; ".join(map(str, c.get("errors") or []))[:300]
+                    for c in reversed(new_candidates) if not c["valid"] and c.get("errors")
+                },
                 valid_candidates=sum(
                     1 for candidate in new_candidates
                     if candidate["valid"]

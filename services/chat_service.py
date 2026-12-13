@@ -41,6 +41,8 @@ class ChatService:
         def notify(text):
             ChatService.save_message(process_id, "assistant", text)
 
+        waiting = None
+
         try:
             result = AgentService.process_instruction(
                 message,
@@ -48,6 +50,8 @@ class ChatService:
                 notify=notify,
             )
             notify(result["message"])
+            # Buttons for the chat page while the agent waits (goods / invoice)
+            waiting = result.get("waiting")
 
         except Exception as exc:
             notify(f"An error occurred while processing your request: {exc}")
@@ -55,4 +59,30 @@ class ChatService:
         finally:
             # Erst NACH der letzten Nachricht beenden, damit das
             # Frontend beim letzten Abruf alles sieht.
-            ActivityService.finish(process_id)
+            ActivityService.finish(process_id, waiting)
+
+    @staticmethod
+    def run_event(process_id, event, value, announcement):
+        """
+        Continues a waiting process with an event from another source than
+        the chat (e.g. the invoice e-mail, Mail/invoice_service.py). Like
+        run_agent: messages in the chat, status line, buttons afterwards.
+        """
+
+        def notify(text):
+            ChatService.save_message(process_id, "assistant", text)
+
+        notify(announcement)
+        ActivityService.start(process_id)
+        waiting = None
+
+        try:
+            result = AgentService.resume_with_event(process_id, event, value, notify=notify)
+            notify(result["message"])
+            waiting = result.get("waiting")
+
+        except Exception as exc:
+            notify(f"An error occurred while processing the {event} event: {exc}")
+
+        finally:
+            ActivityService.finish(process_id, waiting)

@@ -21,6 +21,48 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _register_document(state: dict[str, Any], risk: str | None) -> None:
+    """
+    Searchable record: which chat created this document (services/process_documents.py).
+    Used to assign incoming invoices to their process. Never breaks the run.
+    """
+
+    expected = state.get("expected_state") or {}
+    doctype = expected.get("doctype")
+    name = (expected.get("identity") or {}).get("name")
+    if risk == "read" or not (state.get("process_id") and doctype and name):
+        return
+    try:
+        from services import process_documents
+        process_documents.register(state["process_id"], doctype, name)
+    except Exception as exc:              # database not reachable: the run continues
+        print(f"process_documents: {doctype} {name} not registered ({exc})")
+
+
+def remember_document(
+    documents: dict[str, Any] | None,
+    expected_state: dict[str, Any] | None,
+    risk: str | None,
+) -> dict[str, Any]:
+    """
+    documents with the verified document of this step:
+    {"Purchase Order": {"name": "PUR-ORD-2026-00012", "docstatus": 1}}.
+    One entry per DocType: the latest document of each stage.
+    """
+
+    documents = dict(documents or {})
+    expected = expected_state or {}
+    doctype = expected.get("doctype")
+    name = (expected.get("identity") or {}).get("name")
+
+    if risk != "read" and doctype and name:
+        documents[doctype] = {
+            "name": name,
+            "docstatus": (expected.get("expected_fields") or {}).get("docstatus"),
+        }
+    return documents
+
+
 def build_verification_query(
     expected_state: dict[str, Any]
 ) -> dict[str, Any]:
@@ -193,68 +235,6 @@ def compare_states(
     }
 
 
-"""def evaluator(state: PlanningState) -> dict:
-   
-   # Verify the result of the executed plan step.
-    
-
-    expected_state = state.get("expected_state")
-    checked_at = _now()
-
-    if not expected_state:
-        comparison = {
-            "result": "unknown",
-            "reason": "No expected state was provided.",
-            "differences": []
-        }
-
-    else:
-        try:
-            # 1. Retrieve actual ERPNext state.
-            actual_state = fetch_actual_state(expected_state)
-
-            # 2. Compare expected and actual state.
-            comparison = compare_states(
-                expected_state,
-                actual_state
-            )
-
-        except Exception as exc:
-            comparison = {
-                "result": "unknown",
-                "reason": f"{type(exc).__name__}: {exc}",
-                "differences": []
-            }
-
-    verification_result = {
-        **comparison,
-        "expected_state": expected_state,
-        "checked_at": checked_at
-    }
-
-    # 3. Determine graph status.
-    status_mapping = {
-        "verified": "verification_success",
-        "mismatch": "verification_failed",
-        "unknown": "verification_unknown"
-    }
-
-    # 4. Return updated LangGraph state.
-    return {
-        "verification_result": verification_result,
-        "status": status_mapping.get(
-            comparison["result"],
-            "verification_unknown"
-        ),
-        "history": [{
-            "event": "verification_completed",
-            "result": comparison["result"],
-            "reason": comparison["reason"],
-            "timestamp": checked_at
-        }]
-    }
-""" 
-
 def evaluator(state: PlanningState) -> dict:
     """
     Evaluate the executed ERPNext action.
@@ -367,11 +347,17 @@ def evaluator(state: PlanningState) -> dict:
     # Mark the current step as completed.
     plan[current]["status"] = "completed"
 
+    # Remember the document of a verified write for the whole chat
+    # (DOCUMENTS OF THIS PROCESS in the prompts, the wait message).
+    documents = remember_document(state.get("documents"), state.get("expected_state"), risk)
+    _register_document(state, risk)
+
     next_step = current + 1
     completed = next_step >= len(plan)
 
     return {
         "plan": plan,
+        "documents": documents,
         "current_step": next_step,
         "verification_result": verification_result,
         "evaluation_result": (

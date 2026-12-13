@@ -10,15 +10,45 @@ Decisions:
 Autonomy levels:
 - L1 assisted:   every write action needs approval
 - L2 calibrated: risk-based confidence thresholds + hard rules
-- L3 autonomous: only hard rules escalate; payments escalate as long
-                 as config.yaml payment.escalate_on_l3 is set (until the
-                 payment checks are implemented)
+- L3 autonomous: only hard rules escalate (and payments, if
+                 config.yaml payment.escalate_on_l3 is set). Uncertainty
+                 never escalates: on disagreement the agent takes the
+                 largest executable variant (choose_for_l3). Only if no
+                 sample produced an executable action, it has to ask.
 """
 
 from typing import Any
 
 from Governance.config import AUTONOMY_LEVELS
 from Governance.fingerprint import INVALID, MISSING
+
+
+def choose_for_l3(scored: dict[str, Any]) -> dict[str, Any]:
+    """
+    L3 decides itself: if most samples report missing information or are
+    invalid, but some samples produced an executable action, the largest
+    executable variant wins. The returned scored dict describes this
+    variant (winner_key, representative, conf_consistency), so the hard
+    rules are checked on the action that will run, and the log shows
+    how many samples supported it.
+    """
+
+    if scored["winner_key"] not in (MISSING, INVALID):
+        return scored
+
+    executable = [c for c in scored["clusters"] if c["key"] not in (MISSING, INVALID)]
+    if not executable:
+        return scored                      # nothing to execute: must ask
+
+    best = executable[0]                   # clusters are ranked by size
+    return {
+        **scored,
+        "winner_key": best["key"],
+        "representative": best["representative"],
+        "conf_consistency": best["count"] / scored["n"],
+        "tie": len(executable) > 1 and executable[1]["count"] == best["count"],
+        "l3_choice": True,
+    }
 
 
 def decide(
@@ -53,7 +83,8 @@ def decide(
             threshold,
         )
 
-    # 3. Content-related special cases.
+    # 3. Content-related special cases. On L3 only if no sample produced an
+    #    executable action at all (see choose_for_l3).
     if scored["winner_key"] == MISSING:
         return "needs_human", "Most samples report missing information.", threshold
 
@@ -73,6 +104,12 @@ def decide(
             return (
                 "escalate",
                 "L3: payments need approval until the payment checks are implemented.",
+                threshold,
+            )
+        if scored.get("l3_choice") or conf < 1.0:
+            return (
+                "auto",
+                f"L3: own decision for the largest executable variant ({conf:.2f} of the samples).",
                 threshold,
             )
         return "auto", "L3: autonomous execution.", threshold

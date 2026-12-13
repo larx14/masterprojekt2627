@@ -1,39 +1,58 @@
-
 """
-Register all supported executable ERPNext tools.
+Tool registry: all executable ERPNext tools of the agent.
 
-The registry exposes tool specifications to the Planner
-and executable adapters to the Executor.
+    registry = create_tool_registry()
+    registry.get_specs()       # specifications for Planner / Preparer / Gate
+    registry.get_executors()   # {name: adapter with invoke(args)} for the Executor
+
+Every tool group (read, create, submit, map, buying) has the same
+contract: run_x_tool(name, args) -> {"status", "result", "errors"}.
+The adapter turns a failed call into an exception, which the Executor
+records as a failed step.
+
+ERPNext metadata (DocTypes, required fields, mappings) is in registry.py.
 """
 
 from typing import Any, Callable
 
-from Agent.tools.tool_registry import ToolRegistry
+from Agent.tools.buying_tools import get_buying_tool_specs, run_buying_tool
+from Agent.tools.erp_create import get_create_tool_specs, run_create_tool
+from Agent.tools.erp_map import get_map_tool_specs, run_map_tool
+from Agent.tools.erp_submit import get_submit_tool_specs, run_submit_tool
+from Agent.tools.read_tools import get_read_tool_specs, run_read_tool
 
-from Agent.tools.read_tools import (
-    get_read_tool_specs,
-    run_read_tool,
-)
 
-from Agent.tools.erp_create import (
-    get_create_tool_specs,
-    run_create_tool,
-)
+class ToolAdapter:
+    """Adapts a Python function to the Executor's invoke interface."""
 
-from Agent.tools.erp_submit import (
-    get_submit_tool_specs,
-    run_submit_tool,
-)
+    def __init__(self, handler: Callable[[dict], dict]):
+        self.handler = handler
 
-from Agent.tools.erp_map import (
-    get_map_tool_specs,
-    run_map_tool,
-)
+    def invoke(self, args: dict) -> dict:
+        return self.handler(args)
 
-from Agent.tools.buying_tools import (
-    get_buying_tool_specs,
-    run_buying_tool,
-)
+
+class ToolRegistry:
+    """Executable tools and their specifications."""
+
+    def __init__(self):
+        self._executors: dict[str, ToolAdapter] = {}
+        self._specifications: dict[str, dict] = {}
+
+    def register(self, name: str, specification: dict, handler: Callable[[dict], dict]):
+        if name in self._executors:
+            raise ValueError(f"Tool '{name}' is already registered.")
+        if specification.get("name") != name:
+            raise ValueError("Tool specification name does not match.")
+
+        self._executors[name] = ToolAdapter(handler)
+        self._specifications[name] = specification.copy()
+
+    def get_executors(self) -> dict:
+        return self._executors.copy()
+
+    def get_specs(self) -> list[dict]:
+        return [spec.copy() for spec in self._specifications.values()]
 
 
 def _register_group(
@@ -41,81 +60,35 @@ def _register_group(
     specifications: list[dict[str, Any]],
     runner: Callable[[str, dict], dict],
 ) -> None:
-    """
-    Register tools using the shared status/result contract.
-    """
+    """Register tools that use the shared status/result contract."""
 
     for spec in specifications:
         name = spec["name"]
 
-        def handler(
-            args: dict,
-            tool_name: str = name,
-        ) -> dict:
+        def handler(args: dict, tool_name: str = name) -> dict:
             response = runner(tool_name, args)
 
             if response.get("status") != "completed":
-                errors = response.get("errors") or [
-                    "Tool execution failed."
-                ]
-
-                raise RuntimeError(
-                    "; ".join(map(str, errors))
-                )
+                errors = response.get("errors") or ["Tool execution failed."]
+                raise RuntimeError("; ".join(map(str, errors)))
 
             result = response.get("result")
-
             if not isinstance(result, dict):
-                raise TypeError(
-                    "Tool returned an invalid business result."
-                )
-
+                raise TypeError("Tool returned an invalid business result.")
             return result
 
-        registry.register(
-            name=name,
-            specification=spec,
-            handler=handler,
-        )
+        registry.register(name=name, specification=spec, handler=handler)
 
 
 def create_tool_registry() -> ToolRegistry:
-    """
-    Register all supported ERPNext tools.
-    """
+    """Register all supported ERPNext tools."""
 
     registry = ToolRegistry()
-
-    _register_group(
-        registry,
-        get_read_tool_specs(),
-        run_read_tool,
-    )
-
-    _register_group(
-        registry,
-        get_create_tool_specs(),
-        run_create_tool,
-    )
-
-    _register_group(
-        registry,
-        get_submit_tool_specs(),
-        run_submit_tool,
-    )
-
-    _register_group(
-        registry,
-        get_map_tool_specs(),
-        run_map_tool,
-    )
-
+    _register_group(registry, get_read_tool_specs(), run_read_tool)
+    _register_group(registry, get_create_tool_specs(), run_create_tool)
+    _register_group(registry, get_submit_tool_specs(), run_submit_tool)
+    _register_group(registry, get_map_tool_specs(), run_map_tool)
     # Read-only helpers for purchasing decisions (item, supplier, price,
     # next invoice number / payment reference), see buying_tools.py
-    _register_group(
-        registry,
-        get_buying_tool_specs(),
-        run_buying_tool,
-    )
-
+    _register_group(registry, get_buying_tool_specs(), run_buying_tool)
     return registry

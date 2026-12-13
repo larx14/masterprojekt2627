@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from services.process_service import ProcessService
 from services.chat_service import ChatService
 from services.activity_service import ActivityService
+from services.agent_service import AgentService
 
 router = APIRouter(prefix="/processes", tags=["Chat"])
 
@@ -22,16 +23,15 @@ def send_message(process_id: str, request: ChatMessage, background_tasks: Backgr
     if not process:
         raise HTTPException(status_code=404, detail="Process not found")
 
-    if ActivityService.is_running(process_id):
+    # Atomar prüfen und setzen: läuft schon etwas (z. B. eine Rechnungs-Mail),
+    # wird nicht parallel ein zweiter Lauf gestartet.
+    if not ActivityService.try_start(process_id, "Starte …"):
         raise HTTPException(
             status_code=409,
             detail="Der Agent arbeitet noch an der vorherigen Anfrage."
         )
 
     ChatService.save_message(process_id, "user", request.message)
-
-    # Vor dem Start setzen, damit das erste Polling schon "running" sieht
-    ActivityService.start(process_id, "Starte …")
     background_tasks.add_task(ChatService.run_agent, process_id, request.message)
 
     return {"status": "started"}
@@ -75,4 +75,4 @@ def get_chat_messages(process_id: str):
 
 @router.get("/{process_id}/activity")
 def get_activity(process_id: str):
-    return ActivityService.get(process_id)
+    return AgentService.activity(process_id)

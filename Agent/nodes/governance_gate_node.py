@@ -15,11 +15,12 @@ from langchain_core.runnables import RunnableConfig
 from Governance import decision_log, rule_context
 from Governance.confidence import score
 from Governance.config import get_config
-from Governance.fingerprint import INVALID, MISSING, find_reference
+from Governance.fingerprint import INVALID, MISSING, find_reference, fingerprint
+from Governance.sampling import distribution_by_model, sampling_mode, votes_by_model
 from Agent.draft_completion import complete_from_draft
-from Governance.policy import decide
+from Governance.policy import choose_for_l3, decide
 from Governance.risk import classify_risk
-from Governance.rules import check_rules, describe_hits
+from Governance.rules import check_rules, describe_hits, invoice_as_billed
 
 
 def _mapped_reference(state: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -89,6 +90,12 @@ def governance_gate(
     candidates = [complete_from_draft(c, reference) for c in candidates]
 
     scored = score(candidates, cfg.get("ignore_fields", []), reference)
+    level = state.get("autonomy_level") or cfg["default_autonomy_level"]
+
+    # L3 decides itself: the largest executable variant instead of a
+    # question, when some samples report missing information.
+    if level == "L3" and (scored["n"] >= int(cfg["sampling"]["n_max"]) or scored["conf_consistency"] >= 1.0):
+        scored = choose_for_l3(scored)
     representative = scored["representative"]
 
     tool_spec = next(
@@ -108,8 +115,6 @@ def governance_gate(
         rule_hits.append("rule_data_unavailable")
     rule_details = describe_hits(rule_hits, ctx.action,
                                  {**ctx.facts, "rule_data_error": ctx.error}, rules_cfg)
-    level = state.get("autonomy_level") or cfg["default_autonomy_level"]
-
     decision, reason, threshold = decide(scored, risk, rule_hits, level, cfg)
 
     # Adaptive sampling: ask the preparer for more candidates.
@@ -127,8 +132,18 @@ def governance_gate(
             }],
         }
 
+    # Supplier invoice does not match (three-way match): the employee
+    # decides about the invoice as billed, never about another amount.
+    billed_only = "invoice_mismatch" in rule_hits and isinstance(ctx.facts.get("invoice"), dict)
+    if billed_only:
+        representative = invoice_as_billed(representative, ctx.facts["invoice"])
+
     chosen = _action(representative, step_id)
-    options = [
+    options = [{
+        "index": 0, "key": scored["winner_key"], "executable": True,
+        "votes": f"{scored['clusters'][0]['count']}/{scored['n']}",
+        "action": chosen, "missing_info": [],
+    }] if billed_only else [
         {
             "index": i,
             "key": c["key"],
@@ -139,6 +154,9 @@ def governance_gate(
         }
         for i, c in enumerate(scored["clusters"][: int(cfg.get("max_options", 3))])
     ]
+
+    # Fingerprint per sample: which model proposed which variant (dashboard)
+    keys = [fingerprint(c, cfg.get("ignore_fields", []), reference) for c in candidates]
 
     record = decision_log.to_json({
         "process_id": state.get("process_id"),
@@ -153,7 +171,11 @@ def governance_gate(
         "instruction": state.get("instruction"),
         "step_description": step.get("description"),
         "n_samples": scored["n"],
-        "distribution": scored["distribution"],
+        "distribution": distribution_by_model(scored["distribution"], candidates, keys),
+        # Switch single / ensemble (config.yaml sampling.mode) and which
+        # model voted for the winning action, for comparing calibration
+        "sampling_mode": sampling_mode(cfg),
+        "sample_models": votes_by_model(candidates, keys, scored["winner_key"]),
         "conf_consistency": scored["conf_consistency"],
         "conf_verbal": scored["conf_verbal"],
         "threshold": threshold,

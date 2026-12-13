@@ -56,7 +56,6 @@ BASE_STATE = {
     }],
     "available_tools": MOCK_TOOLS,
     "facts": {},
-    "artifacts": {},
     "step_results": {},
     "candidates": [],
     "n_requested": 3,

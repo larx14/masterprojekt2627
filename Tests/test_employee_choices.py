@@ -60,14 +60,15 @@ def test_complete_sample_is_not_changed():
     assert _revalidated(sample, "erp_create", PARAMETERS) is sample
 
 
-def test_playbook_choices_depend_on_the_autonomy_level():
+def test_playbook_choices_are_the_same_on_every_level():
+    # The autonomy level only decides in the Governance Gate.
     playbook = next(p for p in load_playbooks() if p["id"] == "purchase_to_pay")
-    l1, l3 = playbook_choices(playbook, "L1"), playbook_choices(playbook, "L3")
-    assert "ask the employee" in l1["item"]
-    assert "ordered most often" in l3["item"] and "ordered most often" in playbook_choices(playbook, "L2")["item"]
-    assert "cheapest supplier" in l1["supplier"] and l1["supplier"] == l3["supplier"]
-    assert "erp_next_number" in l3["invoice_number"] and "erp_next_number" in l3["payment_reference"]
-    assert playbook_choices(None, "L3") == {}
+    choices = playbook_choices(playbook)
+    assert "ordered most often" in choices["item"]
+    assert "cheapest supplier" in choices["supplier"]
+    assert "erp_next_number" in choices["invoice_number"] and "erp_next_number" in choices["payment_reference"]
+    assert not any(level in str(playbook["choices"]) for level in ("L1", "L2", "L3"))
+    assert playbook_choices(None) == {}
 
 
 def test_suggestions_list_the_item_ordered_most_often_first():
@@ -138,7 +139,7 @@ def test_action_preparer_applies_the_choice_also_to_extra_samples(monkeypatch):
                   "depends_on": [], "execution_condition": None, "reason": "", "status": "pending"}],
         "available_tools": [{"name": "erp_create", "risk": "draft",
                              "parameters": {"doctype": "str", "data": "dict"}}],
-        "facts": {"item_code": "RM-001"}, "artifacts": {}, "step_results": {}, "candidates": [],
+        "facts": {"item_code": "RM-001"}, "step_results": {}, "candidates": [],
         "n_requested": 0, "history": [],
         "governance": {"step_id": "s4", "human_action": "provide_info",
                        "provided_info": {"item_code": "RM-001"}},
@@ -148,7 +149,8 @@ def test_action_preparer_applies_the_choice_also_to_extra_samples(monkeypatch):
     assert len(first["candidates"]) == 5
     assert all(c["valid"] and not c["missing_info"] for c in first["candidates"])
     assert all(c["args"]["data"]["items"][0]["item_code"] == "RM-001" for c in first["candidates"])
-    assert '"item_code": "RM-001"' in prompts[0] and "AUTONOMY LEVEL:\nL1" in prompts[0]
+    assert '"item_code": "RM-001"' in prompts[0]
+    assert "AUTONOMY" not in prompts[0] and "L1" not in prompts[0]   # same prompt on every level
 
     # The gate asked for 5 more samples and replaced the governance record
     more = {**deepcopy(base), "candidates": first["candidates"], "n_requested": 5,

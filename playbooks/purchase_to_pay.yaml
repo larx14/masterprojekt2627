@@ -1,10 +1,14 @@
 # Process playbook: Purchase-to-Pay (Bäcker Peter, company Masterprojekt)
 #
-# Describes HOW this company runs the process. The agent gets it as
-# context (Planner, Replanner, Responder; the defaults and the choices of
-# the current autonomy level also the Action Preparer). Hard limits (amount
-# limit, approvals per autonomy level) stay in Governance/config.yaml and
-# are enforced by the Governance Gate.
+# Describes HOW this company runs the process. It is the same on every
+# autonomy level: the plan does not depend on the level. The autonomy
+# level only decides in the Governance Gate (Governance/config.yaml)
+# which prepared action runs without approval.
+#
+# Who reads what (Agent/playbooks.py):
+# - Planner, Replanner, Responder: everything except triggers and choices
+# - Action Preparer: defaults and choices
+# - Event wait node: waits_for of the stages
 
 id: purchase_to_pay
 name: Purchase-to-Pay (buying raw materials)
@@ -12,12 +16,17 @@ description: >
   Buying raw materials and packaging for the bakery, from the internal
   need of the bakehouse to the payment of the supplier.
 
+# Used when no playbook matches the message (it is the only process of
+# the bakery). Pure questions (e.g. "list all suppliers") still work: the
+# planner ignores the playbook for them.
+default: true
+
 triggers:
-  # When the agent loads this playbook: words in the process name or
-  # description, the current message or the chat history. A trigger also
-  # matches longer words ("order" -> "ordered", "liefer" -> "geliefert").
-  # This list is only used for the selection, it is not sent to the LLM.
+  # Words in the process name or description, the current message or the
+  # chat history (a trigger also matches longer words: "bestell" ->
+  # "bestellen"). Only used for the selection, not sent to the LLM.
   - purchase
+  - procure
   - buy
   - order
   - need
@@ -27,15 +36,19 @@ triggers:
   - arrived
   - deliver
   - receipt
+  - received
   - invoice
   - pay
   - einkauf
   - kauf
+  - beschaff
   - bestell
   - brauch
   - bedarf
   - liefer
   - angekommen
+  - erhalten
+  - wareneingang
   - rechnung
   - bezahl
   - zahlung
@@ -45,100 +58,101 @@ stages:
     document: Material Request
     goal: Record the need of the bakehouse.
     how: Create it with material_request_type Purchase, then submit it.
-    starts_when: The employee describes a need ("we need 30 kg of apples"), even if supplier and price are already named.
   - id: order
     document: Purchase Order
     goal: Order the goods from the supplier.
     how: Create it from the submitted Material Request with erp_map (mapping_args supplier), set the rate per item, then submit it.
-    needs: supplier and price per unit; if the employee names none, from erp_buying_options
+    needs: supplier and price per unit (see lookups)
   - id: goods_receipt
     document: Purchase Receipt
     goal: Book the delivered goods into stock.
     how: Create it from the submitted Purchase Order with erp_map, then submit it. The stock only increases on submit.
-    starts_when: The goods have arrived.
     needs: received quantity (default is the ordered quantity)
+    waits_for:
+      event: goods_received
+      # Chat text, button label and the message the button sends,
+      # in the chat language (config CHAT_LANGUAGE)
+      say:
+        de: Sag mir Bescheid, wenn die Ware eingetroffen ist.
+        en: Let me know when the goods have arrived.
+      button:
+        de: Ware ist da
+        en: Goods received
+      reply:
+        de: Die Ware ist eingetroffen
+        en: Goods received
   - id: invoice
     document: Purchase Invoice
     goal: Book the supplier's invoice.
-    how: Create it from the submitted Purchase Receipt with erp_map, set bill_no, then submit it.
-    starts_when: The supplier's invoice has arrived.
-    needs: supplier invoice number (bill_no); if the employee gives none, from erp_next_number
+    how: Create it from the submitted Purchase Receipt with erp_map, set bill_no (and bill_date) from the supplier's invoice, then submit it.
+    needs: supplier invoice number (bill_no), see lookups
+    waits_for:
+      event: invoice_received
+      # The invoice e-mail continues the process by itself (Mail/);
+      # the button is the manual way. The parsed invoice is stored in
+      # facts["invoice"].
+      source: email
+      fact: invoice
+      say:
+        de: Ich warte auf die Rechnung. Sobald sie im E-Mail-Postfach eingeht, mache ich automatisch weiter. Du kannst sie auch manuell freigeben.
+        en: I am waiting for the invoice. As soon as it arrives in the mailbox, I continue by myself. You can also release it manually.
+      button:
+        de: Manuell freigeben
+        en: Release manually
+      reply:
+        de: Rechnung manuell freigeben
+        en: Release the invoice manually
   - id: payment
     document: Payment Entry
     goal: Pay the supplier.
     how: Create it from the submitted Purchase Invoice with erp_map (mapping_args bank_account and reference_date), set reference_no, then submit it.
-    starts_when: The employee wants to pay the invoice.
-    needs: payment reference (reference_no); if the employee gives none, from erp_next_number
+    needs: payment reference (reference_no), see lookups
 
 rules:
+  - Plan all stages from the first open stage up to and including the payment in one plan. Plan fewer stages only if the employee explicitly asks for less (e.g. "only the Material Request", "do not pay yet", "draft only").
+  - Do not plan any waiting. Before the goods receipt and before the invoice the agent pauses by itself and asks the employee whether the goods or the invoice have arrived.
   - Follow the stage order and never skip a stage. Every document is created from the submitted document of the stage before (erp_map). A Purchase Order is never created without a Material Request.
-  - A stage is done when its document is submitted. Create and submit it in the same run, unless the employee asks for a draft only.
-  - Which stages to do in this run depends on the autonomy level in PROCESS CONTEXT, see stages_per_run below.
-  - If the assistant proposed the next stage or asked for a value for it, and the employee agrees ("yes") or gives the value, that is a request for this stage (on L2 and L3 also for the stages after it, see stages_per_run). Do it without asking again.
-  - After a stage, name the next stage as the next step. After the payment the process is complete, there is no next stage.
-  - To continue with a later stage, take the document ID of the stage before from the chat history. If it is not there, search the open documents of that stage for the same supplier or item (Material Request status Pending, Purchase Order status To Receive and Bill, Purchase Receipt status To Bill, Purchase Invoice status Unpaid). If several fit, ask which one.
+  - A stage is done when its document is submitted. Create and submit it in the same plan, unless the employee asks for a draft only.
+  - To continue a process, take the document of the stage before from DOCUMENTS OF THIS PROCESS or the chat history. If it is not there, search the open documents of that stage for the same supplier or item (Material Request status Pending, Purchase Order status To Receive and Bill, Purchase Receipt status To Bill, Purchase Invoice status Unpaid). If several fit, ask which one.
   - Use the quantities and prices of the document before, unless the employee names others.
+  - After the payment the process is complete, there is no next stage.
 
-# How far the agent works in one run, per autonomy level. L1 stops after
-# the requested stage and proposes the next one. L2 and L3 work through
-# to the payment. The Governance Gate still stops for an approval where its
-# rules say so (e.g. payments on L2, amounts over the limit).
-stages_per_run:
-  L1: >
-    Only the stages the employee asks for. A described need ("we need 200 kg
-    of flour") is the stage demand only. A request to order or buy ("order
-    50 kg of flour", "buy", "bestellen", "kaufen") is the stages demand and
-    order, Material Request and Purchase Order in the same run. All stages
-    only if the employee asks for the complete process.
-  L2: >
-    All stages from the first open stage up to and including the payment,
-    in one run, also for a described need ("we need 200 kg of flour") and for
-    a plain "yes" to a proposed stage. Do not wait for the events in
-    starts_when (goods arrived, invoice arrived, employee wants to pay),
-    because in this project everything happens instantly. Fewer stages only
-    if the employee explicitly asks for less (e.g. "only the Material
-    Request", "do not pay yet", "draft only").
-  L3: same as L2.
+lookups:
+  - Item, supplier and price are chosen with one erp_buying_options step (item = the English keyword or the item code, supplier = the supplier the employee names or ""). It lists the matching purchase items, the one ordered most often first, with their suppliers and prices, the cheapest first. Plan it instead of an erp_search on Item when the employee names an item by a general word (e.g. "flour"), before a Purchase Order when the employee names no supplier or no price, and always when the employee names a supplier (it also checks that this supplier exists).
+  - Never report the item, the supplier or the price as missing_info, and never stop the plan after erp_buying_options to let the employee choose. Plan all stages after it; the steps that need item, supplier and price take them from its result. If several items or suppliers fit, the agent decides itself in that step (company rules), on every autonomy level. Whether the decision needs approval is decided by the governance gate, not by the plan.
+  - If the employee asks to create a new supplier, create it (erp_create Supplier) before the erp_buying_options step for it.
+  - Without a supplier invoice number (bill_no) or payment reference (reference_no) from the employee, plan an erp_next_number step (doctype, field, supplier) before the step that needs it. Never report these numbers as missing_info.
 
 # Company decisions. They are not invented values; use them when the
 # employee does not say anything else.
 defaults:
   company: Masterprojekt                  # the only company in the system
   warehouse: Raw Materials Store - MP     # all purchased materials arrive here
-  dates: today                            # project assumption: everything happens instantly
+  dates: today                            # posting and schedule dates
   payment_bank_account: 1810 - Bank 1 - MP
 
-# What the agent decides itself when the employee leaves it open, per
-# autonomy level (L1 / L2 / L3, "all" = every level). Values the employee
-# names always win. Whether the result runs without approval is decided
-# by the Governance Gate (Governance/config.yaml), not here: on L1 every
-# proposal is still shown for approval.
+# What the agent decides itself when the employee leaves it open. Values
+# the employee names always win. The same on every autonomy level: whether
+# the result runs without approval is decided by the Governance Gate.
 choices:
   item:
     when: several purchase items fit the employee's words (e.g. "flour")
-    L1: ask the employee which one is meant; list the items, the one ordered most often first
-    L2: take the item ordered most often (erp_buying_options, most_likely true)
-    L3: take the item ordered most often (erp_buying_options, most_likely true)
+    rule: take the item ordered most often (erp_buying_options, most_likely true)
   supplier:
     when: the employee names no supplier
-    all: take the cheapest supplier of the item (erp_buying_options, cheapest_supplier)
+    rule: take the cheapest supplier of the item (erp_buying_options, cheapest_supplier)
   price:
     when: the employee names no price
-    all: take the rate of the chosen supplier from erp_buying_options (its offer; if it has none, list_rate)
+    rule: take the rate of the chosen supplier from erp_buying_options (its offer; if it has none, list_rate)
   invoice_number:
     when: the employee gives no supplier invoice number (bill_no)
-    all: take the next number of this supplier (erp_next_number, doctype Purchase Invoice, field bill_no)
+    rule: take the next number of this supplier (erp_next_number, doctype Purchase Invoice, field bill_no)
   payment_reference:
     when: the employee gives no payment reference (reference_no)
-    all: take the next number of this supplier (erp_next_number, doctype Payment Entry, field reference_no)
-
-# Simulation assumption (project): the supplier invoice number is printed on
-# the supplier's invoice. As there are no real invoices, the agent continues
-# the supplier's numbering (KF-INV-4201 -> KF-INV-4202).
+    rule: take the next number of this supplier (erp_next_number, doctype Payment Entry, field reference_no)
 
 # Never guess these, ask the employee if they are missing:
 ask_employee:
   - the quantity
-  - which item is meant, if the lookup finds several fitting items (only on autonomy level L1). This is asked when the document is prepared, with the list of matches, never in the plan before the lookup.
   - the price, if the employee names none and erp_buying_options has none for the supplier
-  - a supplier the employee names that does not exist in ERPNext: whether one of the similar existing suppliers is meant or whether it should be created as a new supplier (never take another supplier without asking; the run stops before anything is written)
+  - a supplier the employee names that does not exist in ERPNext: whether one of the similar existing suppliers is meant or whether it should be created as a new supplier (never take another supplier without asking; nothing is written before the answer)

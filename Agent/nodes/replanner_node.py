@@ -14,14 +14,16 @@ from typing import Any, Literal
 
 from langchain_core.output_parsers import PydanticOutputParser
 
+from Agent.context import format_documents, format_facts, format_process
 from Agent.models import Plan
+from Agent.prompts import CONDITION_RULES, DATA_RULES
 from Agent.state import PlanningState
-from config.llm_connection import get_deepseek
-from Agent.context import format_process
+from Agent.texts import LANGUAGE_NAME
+from config.llm_connection import LazyLLM
 
 
-# Connect to LLM
-llm = get_deepseek()
+# Replaced by a mock in tests (monkeypatch replanner_node.llm)
+llm = LazyLLM()
 
 
 # Maximum number of plan revisions per process.
@@ -30,16 +32,13 @@ MAX_REPLANS = 2
 FINISHED_STATUSES = ("completed", "skipped")
 
 
-REPLANNER_PROMPT = """
-You are the replanning component of a generic ERPNext AI agent.
-
-A previously validated plan could not be completed.
-Your task is to create a revised plan for the REMAINING work.
+REPLANNER_PROMPT = """You are the replanner of an ERPNext AI agent. A validated
+plan could not be completed. Create a revised plan for the REMAINING work.
 
 EMPLOYEE INSTRUCTION:
 {instruction}
 
-BUSINESS GOAL:
+BUSINESS GOAL (keep it):
 {goal}
 
 PROCESS CONTEXT (may contain the company's PROCESS PLAYBOOK, follow it):
@@ -57,74 +56,34 @@ STEP THAT COULD NOT BE COMPLETED:
 REASON FOR REPLANNING:
 {reason}
 
-KNOWN BUSINESS FACTS (confirmed, e.g. provided by a human):
+KNOWN FACTS (confirmed by the employee):
 {facts}
 
-EXISTING ERP DOCUMENTS:
-{artifacts}
+DOCUMENTS OF THIS PROCESS (created earlier in this chat):
+{documents}
 
 REMAINING STEPS OF THE PREVIOUS PLAN (will be discarded):
 {remaining}
 
 REPLANNING RULES:
+- Never repeat a finished step; its effects in ERPNext already exist.
+  Return only new steps for the remaining work. New steps may reference
+  finished steps by their IDs (depends_on, conditions).
+- Fix the reason for replanning. Repeat the failed step unchanged only
+  for a temporary technical error.
+- Use only tools from AVAILABLE TOOLS, unique step ids, prerequisites
+  first, "stage" as in the playbook (or null), "speech" one short
+  sentence in {language} what the agent does now (e.g. "Ich lege den
+  Wareneingang an.").
+- If the goal cannot be reached, return no steps and explain it in
+  missing_info or abort_reason. Never report information as missing that
+  is in KNOWN FACTS or DOCUMENTS OF THIS PROCESS.
 
-1. Never repeat a finished step. Its effects in ERPNext
-   already exist.
+{data_rules}
 
-2. Return only the steps for the remaining work.
-   Do not include finished steps in your answer.
+{condition_rules}
 
-3. Address the reason for replanning. Do not repeat the
-   failed step unchanged unless the reason indicates a
-   temporary technical error.
-
-4. Use exclusively tools listed in AVAILABLE TOOLS with
-   their exact names.
-
-5. Assign a unique ID to each new step.
-
-6. New steps may depend on finished steps. Reference
-   them by their existing IDs in depends_on and in
-   execution conditions.
-
-7. Order steps so that prerequisites appear before
-   their dependent steps.
-
-8. Do not invent customer IDs, item codes, document
-   identifiers, prices, quantities or other business data.
-   Use the KNOWN BUSINESS FACTS and EXISTING ERP DOCUMENTS.
-
-9. If the goal cannot be reached with the available tools
-   or information, return an empty steps list and explain
-   it in missing_info or abort_reason. Do not report
-   information as missing if it is listed in the
-   KNOWN BUSINESS FACTS.
-
-10. Keep the business goal of the original plan.
-
-CONDITIONAL EXECUTION RULES:
-
-11. Use execution_condition=null for unconditional steps.
-
-12. Use structured execution conditions when a step
-    depends on a previous tool result.
-
-13. Each condition must reference a previous step using
-    source_step, and that step must also appear in
-    depends_on.
-
-14. The field must exist in the referenced tool's
-    result_fields specification.
-
-15. Use only the operators eq and ne, grouped in all (AND)
-    and any (OR). Do not use natural-language strings or
-    code inside execution conditions.
-
-OUTPUT REQUIREMENTS:
-
-Return one JSON object matching the schema below.
-
-JSON SCHEMA:
+Return one JSON object matching this schema:
 {schema}
 """
 
@@ -378,9 +337,12 @@ def replanner(state: PlanningState) -> dict:
         finished=_dump(finished_view) if finished_view else "None",
         failed=_dump(failed_view) if failed_view else "None",
         reason=reason,
-        facts=_dump(state.get("facts")) if state.get("facts") else "None",
-        artifacts=_dump(state.get("artifacts")) if state.get("artifacts") else "None",
+        facts=format_facts(state),
+        documents=format_documents(state),
         remaining=_dump(remaining) if remaining else "None",
+        data_rules=DATA_RULES,
+        condition_rules=CONDITION_RULES,
+        language=LANGUAGE_NAME,
         schema=parser.get_format_instructions()
     )
 

@@ -1,61 +1,59 @@
-# Startet den LangGraph-Agenten und meldet den Fortschritt:
-# - Statuszeile (ActivityService) bei jedem Node-Start
-# - Chatnachricht (notify) nach jedem ausgeführten Schritt
-# - Freigabefrage im Chat, wenn der Graph in human_review pausiert
-# - Antwort auf die Freigabe setzt den pausierten Lauf fort
-# AKTUELL NUR get_read_tool_specs()
+"""
+Runs the LangGraph agent for one chat message and reports progress:
+- status line (ActivityService) when a node starts
+- chat message (notify) after every executed step
+- a question in the chat when the graph pauses:
+    human_review -> approval / missing information (Governance/chat_format.py)
+    event_wait   -> waiting for goods or invoice (Agent/waiting.py)
+- the next chat message resumes the paused run (Command(resume=...))
+
+One chat = one process = one LangGraph thread (thread_id = process_id).
+"""
 
 import re
 import uuid
+from datetime import datetime, timezone
 
 from langgraph.types import Command
 
-from Agent.tools.read_tools import get_read_tool_specs
+from Agent.graph import get_graph, tool_registry
+from Agent.playbooks import select_for_run
+from Agent.texts import t
+from Agent.waiting import format_wait, quick_replies
+from config.load_variables import CHAT_PROGRESS
 from Governance.chat_format import format_escalation
-from services.activity_service import ActivityService
-from services.review_answer import parse_review_answer
 from config.db_connection import db
+from services.activity_service import ActivityService
 from services.process_service import ProcessService
-from Agent.graph import graph, tool_registry
+from services.review_answer import parse_review_answer
 
 
-NODE_LABELS = {
-    "planner":             "Planning the task …",
-    "plan_validator":      "Validating the plan …",
-    "condition_evaluator": "Checking conditions: {step} …",
-    "skip_step":           "Skipping: {step} (condition not met) …",
-    "action_preparer":     "Preparing: {step} …",
-    "governance_gate":     "Checking policies and autonomy level …",
-    "human_review":        "Waiting for approval: {step} …",
-    "executor":            "Executing: {step} …",
-    "evaluator":           "Checking the result …",
-    "replanner":           "Adjusting the plan …",
-    "finalizer":           "Finishing …",
-    "responder":           "Writing the answer …",
-}
-
-# Nodes, die sich auf einen konkreten Planschritt beziehen
+# Status line (ActivityService) per node. Step nodes show the step's
+# "speech" (a short sentence the Planner wrote in the chat language),
+# the other nodes a fixed text (Agent/texts.py).
 STEP_NODES = {
     "condition_evaluator", "skip_step", "action_preparer",
-    "governance_gate", "human_review", "executor", "evaluator",
+    "governance_gate", "executor", "evaluator",
+}
+NODE_TEXTS = {
+    "planner", "plan_validator", "replanner", "human_review",
+    "event_wait", "finalizer", "responder",
 }
 
 # --------------------------------------------------
 # RESET_FIELDS
 # --------------------------------------------------
-# Ein Chat (Prozess) nutzt immer denselben Thread im Checkpointer.
-# Startet auf diesem Thread ein NEUER Lauf (z. B. nach einer Rückfrage
-# oder einer Folgefrage), lädt LangGraph automatisch den alten State.
-# Ohne Zurücksetzen würden alte Werte weiterleben, z. B.:
-#   - step_results enthält noch "step1" -> Executor blockiert
-#     ("Step 'step1' already has an execution record")
-#   - current_step zeigt auf einen alten Schritt
-#   - response / final_result enthalten die alte Antwort
-# Deshalb werden diese Ausführungsdaten bei jedem neuen Lauf geleert.
-# NICHT zurückgesetzt werden:
-#   - history (wird per operator.add angehängt = kompletter Verlauf)
-#   - chat_history / process_context / autonomy_level (kommen frisch
-#     aus _load_context / facts)
+# A chat always uses the same thread in the checkpointer. A NEW run on
+# this thread (a follow-up message) starts from the saved state. Without
+# a reset, values of the last run would live on, e.g. step_results with
+# "step1" (the executor would block: "already has an execution record"),
+# an old current_step or the old answer.
+# NOT reset (the process memory of the chat):
+#   - history     appended per run (operator.add)
+#   - facts       answers and notes of the employee
+#   - documents   documents created in this chat (evaluator)
+# chat_history, process_context, autonomy_level and playbook_id are set
+# fresh for every run (_load_context, select_for_run).
 RESET_FIELDS = {
     "goal": "",
     "proposed_steps": [],
@@ -65,7 +63,6 @@ RESET_FIELDS = {
     "abort_reason": "",
     "plan_valid": False,
     "validation_errors": [],
-    "artifacts": {},
     "step_results": {},
     "condition_result": "",
     "condition_reason": "",
@@ -78,8 +75,12 @@ RESET_FIELDS = {
     "response": "",
     "expected_state": {},
     "verification_result": {},
+    "waited_stages": [],
+    "announced_documents": [],
+    "wait_note": "",
     "governance": {},
     "candidates": [],
+    "n_requested": 0,
 }
 
 def _current_step(state: dict):
@@ -90,20 +91,19 @@ def _current_step(state: dict):
     return index, None
 
 
-def _label(node: str, state: dict) -> str | None:
-    template = NODE_LABELS.get(node)
-    if not template:
+def _label(node: str | None, state: dict) -> str | None:
+    """Status line text when a node starts, or None (no update)."""
+
+    if node in NODE_TEXTS:
+        return t(node)
+    if node not in STEP_NODES:
         return None
 
     index, step = _current_step(state)
-    description = (step or {}).get("description") or "next step"
-    text = template.format(step=description)
-
-    plan = state.get("plan") or []
-    if step and node in STEP_NODES:
-        text = f"Step {index + 1}/{len(plan)} · {text}"
-
-    return text
+    if not step:
+        return None
+    speech = step.get("speech") or step.get("description") or ""
+    return t("step", speech=speech.rstrip(". "), index=index + 1, total=len(state.get("plan") or []))
 
 
 def _executor_message(update: dict, state: dict) -> str | None:
@@ -117,15 +117,15 @@ def _executor_message(update: dict, state: dict) -> str | None:
     if not record:
         return None  # z. B. execution_blocked: kein Ergebnis
 
-    description = step.get("description") or step.get("tool")
+    # Only with CHAT_PROGRESS=on (default off: the status line shows the
+    # progress, the chat keeps only questions and the answer).
+    if CHAT_PROGRESS != "on":
+        return None
+
+    description = step.get("speech") or step.get("description") or step.get("tool")
 
     if record.get("status") == "completed":
-        text = f"✓ {description}"
-        result = record.get("result")
-        if isinstance(result, dict) and "count" in result:
-            count = result["count"]
-            text += f" ({count} result{'' if count == 1 else 's'})"
-        return text
+        return f"✓ {description}"
 
     # Fehlertext kürzen: Bei ERPNext-Fehlern steckt im reason der komplette
     # HTTP-Body mit Traceback. Wir zeigen nur die eigentliche Meldung, z. B.
@@ -194,25 +194,15 @@ def _load_context(process_id: str | None) -> dict:
     }
 
 
-def _pending_interrupt(config: dict):
+def _pending_interrupt(graph, config: dict):
     """
-    Prüft, ob der Thread dieses Prozesses gerade auf eine Antwort
-    des Menschen wartet (human_review hat interrupt() aufgerufen).
+    The payload of the node this thread is waiting in, or None.
 
-    Rückgabe:
-        das Payload-Dict, das human_review an interrupt() übergeben hat
-        (Grund, Vorschlag, Optionen, Risiko ...), oder None.
-
-    Ablauf:
-        1. graph.get_state(config) lädt über den Checkpointer den letzten
-           gespeicherten Stand dieses Threads.
-        2. snapshot.next enthält die Nodes, die als Nächstes laufen würden.
-           - leer  -> der letzte Lauf ist bis END durchgelaufen
-                      (oder es gab noch nie einen Lauf) -> nichts wartet
-           - gefüllt -> der Lauf wurde unterbrochen
-        3. snapshot.tasks enthält die offenen Tasks. Hat einer davon
-           Interrupts, wartet er auf eine Antwort. Dessen .value ist
-           genau das Payload aus human_review.
+    human_review (approval, missing information) and event_wait (goods /
+    invoice) pause with interrupt(payload). The checkpointer stores it:
+    snapshot.next is not empty and one task has interrupts; its .value is
+    the payload. An empty snapshot.next means the last run reached END
+    (or there was no run yet): a new run can start.
     """
 
     snapshot = graph.get_state(config)
@@ -229,120 +219,168 @@ def _pending_interrupt(config: dict):
     return None
 
 
+def _new_run_input(instruction: str, process_id: str | None) -> dict:
+    """Start state of a new run on the thread of this chat."""
+
+    state = {
+        **RESET_FIELDS,
+        "instruction": instruction,
+        "process_id": process_id,
+        "available_tools": tool_registry.get_specs(),
+        **_load_context(process_id),
+    }
+
+    # The process playbook is chosen once per run, all nodes use it.
+    playbook_id, how = select_for_run(state)
+    state["playbook_id"] = playbook_id
+    state["history"] = [{"event": "run_started", "playbook_id": playbook_id,
+                         "playbook_selection": how,
+                         "autonomy_level": state.get("autonomy_level"),
+                         "timestamp": datetime.now(timezone.utc).isoformat()}]
+    return state
+
+
+def _resume_value(instruction: str, payload: dict):
+    """The chat message as answer for the paused node."""
+
+    if payload.get("type") == "wait":
+        return {"text": instruction}                      # event_wait_node
+    return parse_review_answer(instruction, payload)      # human_review_node
+
+
+def _question(payload: dict) -> str:
+    """Chat text for a pause."""
+
+    if payload.get("type") == "wait":
+        return format_wait(payload)
+    return format_escalation(payload)
+
+
+def _stream(graph, graph_input, config: dict, state: dict, process_id: str | None, notify) -> dict:
+    """Runs the graph until END or the next pause and builds the result."""
+
+    interrupt_payload = None
+
+    # stream_mode:
+    #   "values"  -> complete state after every step
+    #   "tasks"   -> a node starts
+    #   "updates" -> changes of a node, or "__interrupt__" when it pauses
+    for mode, chunk in graph.stream(
+        graph_input,
+        config=config,
+        stream_mode=["tasks", "updates", "values"],
+    ):
+        if mode == "values":
+            state = chunk
+
+        elif mode == "tasks" and "input" in chunk:
+            label = _label(chunk.get("name"), state)
+            if label and process_id:
+                ActivityService.update(process_id, label)
+
+        elif mode == "updates" and "__interrupt__" in chunk:
+            # The node called interrupt(payload): the state is saved, the
+            # stream ends normally. The next message resumes it.
+            interrupt_payload = chunk["__interrupt__"][0].value
+
+        elif mode == "updates" and notify and "executor" in chunk:
+            text = _executor_message(chunk["executor"] or {}, state)
+            if text:
+                notify(text)
+
+    thread_id = config["configurable"]["thread_id"]
+
+    if interrupt_payload is not None:
+        return {
+            "message": _question(interrupt_payload),
+            "status": "waiting_for_event" if interrupt_payload.get("type") == "wait"
+                      else "waiting_for_human",
+            "waiting": quick_replies(interrupt_payload),
+            "thread_id": thread_id,
+        }
+
+    return {
+        "message": _final_text(state),
+        "status": state.get("status"),
+        "plan": state.get("plan", []),
+        "step_results": state.get("step_results", {}),
+        "missing_info": state.get("missing_info"),
+        "abort_reason": state.get("abort_reason"),
+        "thread_id": thread_id,
+    }
+
+
+def _config(thread_id: str) -> dict:
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 200}
+
+
 class AgentService:
+
+    @staticmethod
+    def pending_wait(process_id: str) -> dict | None:
+        """Quick replies if this chat's run waits for an event (after a restart)."""
+        return quick_replies(_pending_interrupt(get_graph(), _config(process_id)))
+
+    @staticmethod
+    def activity(process_id: str) -> dict:
+        """
+        Status of one chat for the page (GET .../activity). After a server
+        restart the in-memory status is empty: read once from the
+        checkpointer whether the chat waits (goods, invoice, approval).
+        """
+        if not ActivityService.is_known(process_id):
+            try:
+                ActivityService.finish(process_id, AgentService.pending_wait(process_id))
+            except Exception:
+                ActivityService.finish(process_id)
+        return ActivityService.get(process_id)
+
+    @staticmethod
+    def waits_for(process_id: str, event: str) -> bool:
+        """True if the chat's run is paused at a waiting point for this event."""
+        payload = _pending_interrupt(get_graph(), _config(process_id))
+        return bool(payload) and payload.get("type") == "wait" and payload.get("event") == event
 
     @staticmethod
     def process_instruction(instruction: str, process_id: str | None = None, notify=None):
 
         if not instruction or not instruction.strip():
-            raise ValueError("Instruction darf nicht leer sein.")
+            raise ValueError("Instruction must not be empty.")
 
-        # --------------------------------------------------
-        # Thread bestimmen
-        # --------------------------------------------------
-        # Ein Chat = ein Prozess = ein Thread im Checkpointer.
-        # Über diese thread_id speichert und lädt LangGraph den State.
-        # Nur ohne process_id (z. B. in Tests) wird eine zufällige ID
-        # vergeben, damit sich solche Läufe nicht gegenseitig stören.
-        thread_id = process_id or f"no-process:{uuid.uuid4()}"
-        config = {"configurable": {"thread_id": thread_id}}
+        graph = get_graph()
 
-        # --------------------------------------------------
-        # Fortsetzen oder neu starten?
-        # --------------------------------------------------
-        payload = _pending_interrupt(config)
+        # One chat = one process = one thread. Without a process_id (tests,
+        # scripts) a random thread is used so runs do not interfere.
+        config = _config(process_id or f"no-process:{uuid.uuid4()}")
+
+        payload = _pending_interrupt(graph, config)
 
         if payload is not None:
-            # FALL A: Der Thread wartet in human_review.
-            # Die Chatnachricht ist die Antwort auf die Freigabefrage.
-            # Command(resume=...) setzt den Graph genau dort fort; in
-            # human_review gibt interrupt() dann diese Antwort zurück.
-            # Es wird KEIN neuer Plan erstellt, der gespeicherte State
-            # (Plan, erledigte Schritte ...) bleibt erhalten.
-            graph_input = Command(resume=parse_review_answer(instruction, payload))
-
-            # Aktuellen State laden, damit Statuszeile und Executor-
-            # Meldungen sofort die richtigen Schrittbeschreibungen kennen.
+            # The thread waits (human_review or event_wait): this message is
+            # the answer. The graph continues exactly there, no new plan.
+            graph_input = Command(resume=_resume_value(instruction, payload))
             state = dict(graph.get_state(config).values)
-
         else:
-            # FALL B: Nichts wartet -> neuer Lauf auf demselben Thread.
-            # RESET_FIELDS leert die Ausführungsdaten des letzten Laufs,
-            # danach kommen die neue Nachricht, die Tools und der frisch
-            # geladene Kontext (Chatverlauf, Prozessdaten).
-            graph_input = {
-                **RESET_FIELDS,
-                "instruction": instruction,
-                "available_tools": tool_registry.get_specs(),
-                **_load_context(process_id),
-            }
+            # Nothing waits: a new run on the same thread.
+            graph_input = _new_run_input(instruction, process_id)
             state = dict(graph_input)
 
-        # Wird gesetzt, falls der Graph in diesem Lauf (erneut) pausiert
-        interrupt_payload = None
+        return _stream(graph, graph_input, config, state, process_id, notify)
 
-        # --------------------------------------------------
-        # Graph ausführen und Events auswerten
-        # --------------------------------------------------
-        # graph_input ist entweder der Start-State (Fall B) oder
-        # Command(resume=...) (Fall A). Der Stream liefert Tupel
-        # (mode, chunk), je nach stream_mode:
-        #   "values"  -> kompletter State nach jedem Schritt
-        #   "tasks"   -> ein Node startet / ist fertig
-        #   "updates" -> Änderungen eines Nodes, bzw. "__interrupt__"
-        for mode, chunk in graph.stream(
-            graph_input,
-            config=config,
-            stream_mode=["tasks", "updates", "values"],
-        ):
-            # Kompletter State nach jedem Superstep
-            if mode == "values":
-                state = chunk
+    @staticmethod
+    def resume_with_event(process_id: str, event: str, value: dict, notify=None) -> dict:
+        """
+        Continues a run that waits for an event with data from another
+        source than the chat, e.g. the invoice e-mail (Mail/):
+        value = {"text", "source", "event_data"}.
+        """
 
-            # Node startet -> Statuszeile aktualisieren
-            elif mode == "tasks" and "input" in chunk:
-                label = _label(chunk.get("name"), state)
-                if label and process_id:
-                    ActivityService.update(process_id, label)
+        graph = get_graph()
+        config = _config(process_id)
+        payload = _pending_interrupt(graph, config)
 
-            # Graph pausiert:
-            # human_review ruft interrupt(payload) auf. LangGraph bricht den
-            # Node ab, speichert den State im Checkpointer und schickt als
-            # letztes Event {"__interrupt__": (Interrupt(value=payload),)}.
-            # Danach endet der Stream ganz normal (kein Fehler).
-            # .value ist das Payload-Dict aus human_review.
-            elif mode == "updates" and "__interrupt__" in chunk:
-                interrupt_payload = chunk["__interrupt__"][0].value
+        if not payload or payload.get("type") != "wait" or payload.get("event") != event:
+            raise RuntimeError(f"Process {process_id} is not waiting for {event}.")
 
-            # Executor fertig -> Chatnachricht
-            elif mode == "updates" and notify and "executor" in chunk:
-                text = _executor_message(chunk["executor"] or {}, state)
-                if text:
-                    notify(text)
-
-        # --------------------------------------------------
-        # Ergebnis zurückgeben
-        # --------------------------------------------------
-        # Pausiert: Aus dem Payload wird mit format_escalation()
-        # (Governance/chat_format.py) eine Freigabefrage gebaut.
-        # ChatService speichert sie wie jede andere Antwort im Chat.
-        # Merken muss sich niemand etwas: Der Checkpointer weiß, dass
-        # dieser Thread wartet, und _pending_interrupt() findet das bei
-        # der nächsten Nachricht wieder.
-        if interrupt_payload is not None:
-            return {
-                "message": format_escalation(interrupt_payload),
-                "status": "waiting_for_human",
-                "thread_id": thread_id,
-            }
-
-        # Lauf bis END durchgelaufen: Antwort des Responders zurückgeben
-        return {
-            "message": _final_text(state),
-            "status": state.get("status"),
-            "plan": state.get("plan", []),
-            "step_results": state.get("step_results", {}),
-            "missing_info": state.get("missing_info"),
-            "abort_reason": state.get("abort_reason"),
-            "thread_id": thread_id,
-        }
+        state = dict(graph.get_state(config).values)
+        return _stream(graph, Command(resume=value), config, state, process_id, notify)

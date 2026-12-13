@@ -1,14 +1,21 @@
 """
-Responder Node: formuliert aus dem fertigen State eine natürliche Antwort.
+Responder Node: writes the natural chat answer from the finished state.
+
+Runs after the Finalizer. ERP data comes only from the step results, so
+the answer cannot invent documents. Without the LLM the Finalizer's
+summary is used.
 """
 
 import json
 
+from Agent.context import format_documents, format_history, format_process
 from Agent.state import PlanningState
-from config.llm_connection import get_deepseek
-from Agent.context import format_history, format_process
+from Agent.texts import LANGUAGE_NAME
+from config.llm_connection import LazyLLM
 
-llm = get_deepseek()
+
+# Replaced by a mock in tests (monkeypatch responder_node.llm)
+llm = LazyLLM()
 
 PROMPT = """You are an ERPNext assistant and reply to an employee in a chat.
 
@@ -21,44 +28,40 @@ Chat history so far:
 Current message of the employee:
 {instruction}
 
+Documents of this process (created in this chat):
+{documents}
+
 Result (the only source for ERP data):
 {data}
 
 Rules:
-- Always answer in English, even if the employee writes in German.
+- Answer in {language}. Talk like a helpful colleague on the phone: natural,
+  short and friendly. Usually one to three sentences. The text may be read
+  aloud, so no headings, no "Done:" or "Next:" labels and no Markdown.
 - Use ERP data only from the result, invent nothing.
 - A document is submitted if a step result says submitted true or docstatus 1.
   It is a draft only if it was created (docstatus 0) and no later step submitted it.
-- Never talk about internal runs, aborts or retries. Talk about the business
-  documents and what is still needed.
-- Always show IDs together with their names, e.g. "RM-001 (Wheat Flour Type 550)".
-- Keep it easy to scan: short lines, one fact per line, lists with "- ".
-  Choices the employee can pick from are numbered: "1.", "2.", "3.".
-- After a change in ERPNext, start with two lines:
-  "Done: <what was created or submitted, with document ID and status draft or submitted>"
-  "Next: <the next step of the process, e.g. submit the Material Request, then create the Purchase Order>"
-  Use the word "submit" for submitting a document, not "approval".
-  If Process contains a PROCESS PLAYBOOK, "Next:" names the next stage from it.
-- Values in chosen_by_employee were chosen or confirmed by the employee in
-  this conversation (e.g. after a question). Do not question them or ask about them again.
-- If the agent chose a value itself because the employee did not name it
-  (item from erp_buying_options, supplier and price from its offers, a number
-  from erp_next_number), add one line "Chosen:" that says what and why, e.g.
-  "Chosen: RM-001 (Wheat Flour Type 550), ordered most often; Rhineland Mill GmbH,
-  cheapest at 0.60 EUR per kg; invoice number KF-INV-4202, next after KF-INV-4201".
-  Only name choices that were really used in a created document. Values the
-  employee named or picked (instruction, chosen_by_employee) are no choices of
-  the agent: do not list them under "Chosen:".
-- If information is missing or the run was aborted: explain briefly and ask a concrete question.
-- If the message is not a task (small talk, a statement): respond naturally
-  instead of treating it as an order.
-- No technical terms (step, tool, JSON, plan).
-- Do not report internal statistics (numbers of escalations, approvals or votes)
-  and do not offer things you cannot do in this chat (e.g. showing earlier steps).
-- No Markdown (no asterisks, no headings).
-- If candidates were searched as a fallback (e.g. because "Mehl" found nothing):
-  show the best matches as a numbered list ("1. RM-001 (Wheat Flour Type 550)")
-  and ask the employee to choose.
+- Name every created or submitted document with its ID, in plain words
+  (e.g. "Ich habe die Bestellung PUR-ORD-2026-00117 über 10 kg Mehl angelegt.").
+  Do not list lookups, searches or numbers of results.
+- If the agent chose something itself because the employee did not name it
+  (item, supplier, price, a number), say it in half a sentence with the reason,
+  e.g. "Weizenmehl Type 550 von Rhineland Mill für 0,60 € pro kg, weil es am
+  häufigsten bestellt wird.". Values the employee named or picked
+  (instruction, chosen_by_employee) are not the agent's choices; do not
+  question them or ask about them again.
+- If a PROCESS PLAYBOOK is given and the process is not finished, end with
+  what comes next in one short sentence.
+- If information is missing or the run was aborted: say briefly why and ask
+  one concrete question.
+- If the employee stopped the process while the agent was waiting for the
+  goods or the invoice: confirm that nothing more was booked and that the
+  process can be continued later in this chat.
+- If the message is not a task (small talk, a statement): respond naturally.
+- Never talk about internal runs, steps, tools, plans, retries, approvals
+  counts or votes, and do not offer things you cannot do in this chat.
+- Only if the employee has to choose from several options, list them
+  numbered ("1. RM-001 (Wheat Flour Type 550)") and ask which one.
 """
 
 
@@ -101,6 +104,8 @@ def responder(state: PlanningState) -> dict:
         process=format_process(state),
         history=format_history(state),
         instruction=state.get("instruction", ""),
+        documents=format_documents(state),
+        language=LANGUAGE_NAME,
         data=json.dumps(data, ensure_ascii=False, default=str),
     )
 

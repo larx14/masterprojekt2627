@@ -144,17 +144,11 @@ def test_skipped_step_in_the_middle_is_still_completed():
     assert final["outcome"] == "completed"
 
 
-def test_incomplete_process_is_cancelled(monkeypatch):
-    calls = []
-    monkeypatch.setattr(finalizer_node, "_update_process_status",
-                        lambda pid, status: calls.append((pid, status)))
-
+def test_incomplete_process():
     state = {"plan": [step("step_1", "create_customer", "skipped")],
              "step_results": {"step_1": {"status": "skipped", "result": None}},
              "status": "plan_exhausted", "process_id": "p-4", "history": []}
-    finalizer(state)
-
-    assert calls == [("p-4", "CANCELLED")]
+    assert finalizer(state)["final_result"]["outcome"] == "incomplete"
 
 
 def test_rejected_by_human():
@@ -226,54 +220,23 @@ def test_replan_limit_shows_the_original_error():
     assert "2x replanned" in final["message"]
 
 
-def test_process_status_is_written(monkeypatch):
-    calls = []
-    monkeypatch.setattr(finalizer_node, "_update_process_status",
-                        lambda pid, status: calls.append((pid, status)))
-
-    state = {**deepcopy(COMPLETED_STATE), "process_id": "p-1"}
-    result = finalizer(state)
-
-    assert calls == [("p-1", "COMPLETED")]
-    assert result["final_result"]["process_status"] == "COMPLETED"
+def test_process_status_is_not_changed():
+    # A chat is one process with many runs (order today, goods receipt next
+    # week). The Finalizer must not close it in public.process_list.
+    assert not hasattr(finalizer_node, "_update_process_status")
+    result = finalizer({**deepcopy(COMPLETED_STATE), "process_id": "p-1"})
+    assert "process_status" not in result["final_result"]
+    assert result["history"][0]["process_id"] == "p-1"
 
 
-def test_aborted_process_is_cancelled(monkeypatch):
-    calls = []
-    monkeypatch.setattr(finalizer_node, "_update_process_status",
-                        lambda pid, status: calls.append((pid, status)))
-
-    finalizer({"plan": [], "status": "planning_failed", "process_id": "p-2", "history": []})
-
-    assert calls == [("p-2", "CANCELLED")]
-
-
-def test_database_error_does_not_break_the_finalizer(monkeypatch, caplog):
-    def broken(pid, status):
-        raise ConnectionError("Supabase not reachable")
-
-    monkeypatch.setattr(finalizer_node, "_update_process_status", broken)
-
-    state = {**deepcopy(COMPLETED_STATE), "process_id": "p-3"}
-    with caplog.at_level("WARNING"):
-        result = finalizer(state)
-
-    assert result["final_result"]["outcome"] == "completed"
-    assert "Supabase not reachable" in result["final_result"]["process_status_error"]
-
-    # The failure must be visible, not only stored in the state.
-    assert "could not save status COMPLETED for process p-3" in caplog.text
-
-
-def test_no_database_call_without_process_id(monkeypatch):
-    def forbidden(pid, status):
-        raise AssertionError("must not be called")
-
-    monkeypatch.setattr(finalizer_node, "_update_process_status", forbidden)
-
-    result = finalizer(deepcopy(COMPLETED_STATE))
-
-    assert result["final_result"]["process_status"] is None
+def test_stopped_while_waiting():
+    state = {"plan": [step("s1", "erp_submit", "completed"), step("s2", "erp_map", "pending")],
+             "step_results": {"s1": {"status": "completed", "result": {}}},
+             "status": "wait_cancelled", "history": [],
+             "abort_reason": "Stopped by the employee while waiting before the Purchase Receipt (goods_received)."}
+    final = finalizer(state)["final_result"]
+    assert final["outcome"] == "stopped"
+    assert final["message"].startswith("Process stopped: Stopped by the employee")
 
 
 # Graph: an invalid first plan ends in the Finalizer.

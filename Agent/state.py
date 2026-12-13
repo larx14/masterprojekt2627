@@ -1,77 +1,61 @@
-
 """
-Define the preliminary LangGraph state for planning,
-validation and conditional action preparation.
+LangGraph state of the agent.
+
+One chat (process) = one LangGraph thread. The checkpointer keeps the
+state between runs. services/agent_service.py resets the fields of a
+single run (RESET_FIELDS) when a new message starts a new run. Fields
+that describe the whole process stay: facts, documents, history.
 """
 
 import operator
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, Literal, NotRequired
+
 from Governance.state_fields import GovernanceFields
-from typing import Any, NotRequired
-from typing import Literal
+
 
 class PlanningState(GovernanceFields, total=False):
 
-    # Employee instruction and tool definitions
-    instruction: str
+    # --- Input of the run (services/agent_service.py) ---
+    instruction: str                     # current message of the employee
     available_tools: list[dict[str, Any]]
+    chat_history: list[dict[str, Any]]   # last chat messages {"role", "content"}
+    process_context: dict[str, Any]      # name and description from process_list
+    playbook_id: str | None              # process playbook of this run (Agent/playbooks.py)
+    # process_id, autonomy_level: see GovernanceFields
 
-    # Planning
+    # --- Planning ---
     goal: str
     proposed_steps: list[dict[str, Any]]
     plan: list[dict[str, Any]]
-    current_step: int                   # Very inmportant so tha graph always knows what step it's on 
+    current_step: int                    # index of the step in progress
     missing_info: list[str]
     abort_reason: str
-
-    # Plan validation
     plan_valid: bool
     validation_errors: list[str]
+    replan_count: int                    # plan revisions in this run (max. 2)
+    replan_reason: str                   # failure the current revision fixes
 
-    # Business data and execution history
-    facts: dict[str, Any]
-    artifacts: dict[str, Any]
-    step_results: dict[str, Any]        # Important for conditional routing !! , Tools need to return fields that report the results 
-
-    # Conditional execution
-    condition_result: str                       # Based on this it is routed to nodes in the LangGraph, after evalutaion 
+    # --- Execution of the current step ---
+    condition_result: str                # "true" | "false" | "unknown"
     condition_reason: str
-
-    # Action preparation
-    prepared_action: dict[str, Any]
-
-    # Workflow status
+    prepared_action: dict[str, Any]      # the action the executor may run
+    step_results: dict[str, Any]         # step id -> {status, result, reason}
+    execution_error: str
+    expected_state: dict[str, Any]       # executor -> evaluator (target vs actual)
+    verification_result: dict[str, Any]
+    evaluation_result: NotRequired[Literal["next", "replan", "completed", "stop"]]
+    waited_stages: list[str]             # playbook stages whose event was confirmed in this run
+    announced_documents: list[str]       # documents already named in a wait message of this run
+    wait_note: str                       # first sentence of the next wait message (e.g. invoice disputed)
     status: str
 
-    # Replanning
-    replan_count: int                   # Number of plan revisions so far (max. 2)
-    replan_reason: str                  # Failure the current revision fixes, set by the Replanner (Finalizer shows it)
+    # --- Process memory (kept across runs of the same chat) ---
+    facts: dict[str, Any]                # confirmed by the employee (answers, notes)
+    documents: dict[str, Any]            # doctype -> {"name", "docstatus"} created in this chat
 
-    # Execution
-    execution_error: str
+    # --- Result ---
+    final_result: dict[str, Any]         # outcome and summary of the Finalizer
+    response: str                        # chat answer of the Responder
 
-   
-
-    # Final summary
-    final_result: dict[str, Any]        # Outcome, step overview and chat message of the Finalizer
-    process_id: str                     # process_list.id, the Finalizer sets the final status
-
-    # Decision history
-    history: Annotated[
-        list[dict[str, Any]],
-        operator.add]
-
-    # Expected state and verification result for "evaluator.node". So it can compare "IST vs SOLL" and report differences.
-    expected_state: dict[str, Any]
-    verification_result: dict[str, Any]
-
-    available_tools: NotRequired[list[dict[str, Any]]]
-     
-    evaluation_result: NotRequired[
-        Literal["next", "replan", "completed", "stop"]
-     ]
-
-    response: str # The final response to be sent to the user (Responder Node)
-    # Conversation and process context
-    chat_history: list[dict[str, Any]]   # last chat messages: {"role", "content"}
-    process_context: dict[str, Any]      # name and description from process_list         
+    # Decision history of the whole chat (appended, never reset)
+    history: Annotated[list[dict[str, Any]], operator.add]

@@ -5,7 +5,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(PROJECT_ROOT))
 
-import Process.process_manager as process_manager
+from services.process_service import ProcessService as process_manager
 
 
 from Agent.tools import erpnext_client as c

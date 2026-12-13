@@ -1,14 +1,26 @@
 """
-Shared pytest setup.
+Shared pytest setup. The test suite runs without ERPNext, Supabase
+and DeepSeek:
 
-No test may ask ERPNext for the data of the hard rules
-(Governance/rule_context.py): every test starts with an empty static
-source. Tests that need rule data set their own StaticSource.
+- hard-rule data (Governance/rule_context.py): an empty static source;
+  tests that need rule data set their own StaticSource
+- decision log, process documents, invoice inbox: in-memory backends
+  instead of the Supabase tables
+
+Live tests against the real systems are in Tests/manual (run by hand).
 """
+
+import os
 
 import pytest
 
-from Governance import rule_context
+# The test suite does not depend on the switch in Governance/config.yaml
+# (Tests/test_sampling_modes.py tests "ensemble" explicitly).
+os.environ["SAMPLING_MODE"] = "single"
+
+from Governance import decision_log, rule_context
+from Mail import invoice_inbox
+from services import process_documents
 
 
 @pytest.fixture(autouse=True)
@@ -17,3 +29,27 @@ def _no_erpnext_for_rule_data():
     rule_context.set_source(rule_context.StaticSource())
     yield
     rule_context.set_source(old)
+
+
+@pytest.fixture(autouse=True)
+def _decision_log_in_memory():
+    old = decision_log.get_backend()
+    decision_log.set_backend(decision_log.MemoryBackend())
+    yield
+    decision_log.set_backend(old)
+
+
+@pytest.fixture(autouse=True)
+def _process_documents_in_memory():
+    old = process_documents.get_backend()
+    process_documents.set_backend(process_documents.MemoryBackend())
+    yield
+    process_documents.set_backend(old)
+
+
+@pytest.fixture(autouse=True)
+def _invoice_inbox_in_memory():
+    old = invoice_inbox.get_backend()
+    invoice_inbox.set_backend(invoice_inbox.MemoryBackend())
+    yield
+    invoice_inbox.set_backend(old)

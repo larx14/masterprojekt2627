@@ -53,12 +53,12 @@ PROMPT = "Vorschlag richtig? [j]a / [n]ein / [s]kip / [q]uit: "
 # ------------------------------------------------------------------ data
 
 def fetch_records(level=None, scenario=None, since=None, risk=None,
-                  relabel=False, only_reviewed=False) -> list[dict[str, Any]]:
+                  relabel=False, only_reviewed=False, mode=None) -> list[dict[str, Any]]:
     """Load the decisions to label from Postgres (needs sql/003)."""
 
     from config.db_connection import db
 
-    where, params = build_where(level, scenario, since, risk, include_read=False)
+    where, params = build_where(level, scenario, since, risk, include_read=False, mode=mode)
     if not relabel:
         where.append("correct IS NULL")
     if only_reviewed:
@@ -226,7 +226,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     records = fetch_records(args.level, args.scenario, args.since, args.risk,
-                            relabel=args.relabel, only_reviewed=args.auto)
+                            relabel=args.relabel, only_reviewed=args.auto, mode=args.mode)
 
     if not records:
         print("Keine passenden Entscheidungen.")

@@ -9,14 +9,14 @@ from datetime import date
 from pprint import pprint
 from uuid import uuid4
 
-from config.db_connection import checkpointer
+from config.db_connection import get_checkpointer
 from langgraph.types import Command
 
 from Agent.graph import build_planning_graph
 from Agent.tools.register_tools import create_tool_registry
 from Agent.tools.erpnext_client import get_doc
 
-from Tests.test_full_graph_read_tools import (
+from Tests.manual.live_full_graph_read_tools import (
     heading,
     detail,
     show_node_update,
@@ -70,7 +70,7 @@ def run_purchase_to_pay_integration():
     registry = create_tool_registry()
 
     graph = build_planning_graph(
-       checkpointer=checkpointer
+       checkpointer=get_checkpointer()
     )
 
     initial_state = {

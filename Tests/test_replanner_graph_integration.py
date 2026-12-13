@@ -174,7 +174,6 @@ BASE_STATE = {
     ),
     "replan_count": 0,
     "facts": {},
-    "artifacts": {},
     "history": [],
 }
 

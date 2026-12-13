@@ -8,6 +8,41 @@ sampling:
   n_max: 10           # Obergrenze beim adaptiven Nachsampeln
   temperature: 0.7    # Temperatur für den Action-Preparer beim Sampeln
 
+  # Umschalter für die Konfidenz-Messung (Action Preparer):
+  #   single   = alle Samples vom selben Modell (single_model)  -> Self-Consistency
+  #   ensemble = Samples reihum von verschiedenen Modellen (ensemble), z. B.
+  #              n=5 mit [deepseek, openai, anthropic] -> D, O, A, D, O
+  #              Nachsampeln (bis n_max) setzt die Reihenfolge fort.
+  # Im Decision Log stehen pro Entscheidung sampling_mode und das Modell
+  # jeder Stimme (sample_models), für den Vergleich der Kalibrierung.
+  mode: single #Single oder Ensemble
+  single_model: deepseek
+  ensemble: [deepseek, anthropic]
+
+# Modellkatalog (Namen werden oben in sampling verwendet). API-Schlüssel
+# kommen aus der .env (api_key_env). Modellnamen bei Bedarf anpassen.
+# provider: deepseek | openai | anthropic | openai_compatible (+ base_url,
+# z. B. OpenRouter, Mistral, Groq)
+models:
+  deepseek:
+    provider: deepseek
+    model: deepseek-chat
+  openai:
+    provider: openai
+    model: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+  anthropic:
+    provider: anthropic
+    model: claude-haiku-5-5
+    api_key_env: ANTHROPIC_API_KEY
+    supports_temperature: false   # das Modell lehnt "temperature" ab -> eigene Standard-Streuung
+  # Beispiel für ein weiteres Modell über eine OpenAI-kompatible API:
+  # mistral:
+  #   provider: openai_compatible
+  #   base_url: https://api.mistral.ai/v1
+  #   model: mistral-small-latest
+  #   api_key_env: MISTRAL_API_KEY
+
 # Mindest-Konfidenz pro Risikoklasse (nur Stufe L2)
 thresholds:
   read: 0.0
@@ -32,6 +67,10 @@ rules:
   escalate_new_supplier: true
   known_supplier_min_orders: 1  # bekannt = mind. so viele gebuchte Purchase Orders
   fail_closed: true             # Regel-Daten nicht ladbar (ERPNext-Fehler) -> eskalieren
+  invoice_match:                # Dreifach-Abgleich Rechnung (E-Mail) vs. Bestellung/Wareneingang
+    qty_tolerance: 0            # Menge muss genau stimmen
+    price_tolerance: 0.02       # Preis je Position max. 2 % Abweichung
+    total_tolerance: 1.00       # Gesamtbetrag max. 1 € Abweichung (Rundung)
 
 # Felder, die für den Fingerprint ignoriert werden (Freitext)
 ignore_fields:

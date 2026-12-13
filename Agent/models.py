@@ -91,6 +91,22 @@ class PlanStep(BaseModel):
         description="Justification for including this step"
     )
 
+    speech: str | None = Field(
+        default=None,
+        description=(
+            "One short sentence for the employee in the chat language, "
+            "what the agent does now, e.g. 'Ich lege die Bestellung an.'"
+        )
+    )
+
+    stage: str | None = Field(
+        default=None,
+        description=(
+            "ID of the process playbook stage this step belongs to "
+            "(e.g. 'order'), or null"
+        )
+    )
+
 
 class Plan(BaseModel):
     """

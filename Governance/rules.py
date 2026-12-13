@@ -134,10 +134,83 @@ def rule_price_deviation(action, risk, facts, cfg):
     return "price_deviation" if _price_deviations(action, facts, cfg) else None
 
 
+def invoice_differences(action, facts, cfg) -> list[str]:
+    """
+    Three-way match: the Purchase Invoice (quantities from the goods
+    receipt, prices from the order) against the supplier's invoice that
+    arrived by e-mail (facts["invoice"], Mail/).
+    """
+
+    invoice = facts.get("invoice")
+    args = action.get("args", {})
+    if not isinstance(invoice, dict) or args.get("doctype") != "Purchase Invoice":
+        return []
+
+    match = cfg.get("invoice_match") or {}
+    qty_tol = float(match.get("qty_tolerance", 0))
+    price_tol = float(match.get("price_tolerance", 0.02))
+    total_tol = float(match.get("total_tolerance", 1.0))
+
+    ours = {i.get("item_code"): i for i in args.get("items") or [] if isinstance(i, dict)}
+    theirs = {i.get("item_code"): i for i in invoice.get("items") or [] if isinstance(i, dict)}
+    found = []
+
+    for code, line in theirs.items():
+        own = ours.get(code)
+        if own is None:
+            found.append(f"{code} is on the supplier's invoice but not in the goods receipt.")
+            continue
+        qty, rate = own.get("qty"), own.get("rate")
+        if isinstance(qty, (int, float)) and abs(line["qty"] - qty) > qty_tol:
+            found.append(f"{code}: invoiced quantity {line['qty']:g} instead of received {qty:g}.")
+        if isinstance(rate, (int, float)) and rate > 0 and abs(line["rate"] - rate) / rate > price_tol:
+            found.append(f"{code}: invoiced price {format_eur(line['rate'])} instead of "
+                         f"{format_eur(rate)} ordered ({(line['rate'] - rate) / rate:+.0%}).")
+
+    for code in ours:
+        if code not in theirs:
+            found.append(f"{code} was received but is not on the supplier's invoice.")
+
+    own_total = _amount(args)
+    if not found and own_total is not None and abs(float(invoice.get("total") or 0) - own_total) > total_tol:
+        found.append(f"Invoice total {format_eur(float(invoice['total']))} instead of {format_eur(own_total)}.")
+
+    return found
+
+
+def invoice_as_billed(action: dict, invoice: dict) -> dict:
+    """
+    The Purchase Invoice exactly as the supplier billed it: quantities and
+    prices of the invoice instead of order / goods receipt. On a mismatch
+    this is what the employee approves (booking another amount than the
+    supplier's document would be wrong); rejecting means: dispute it.
+    """
+
+    from copy import deepcopy
+
+    billed = deepcopy(action)
+    args = billed.get("args") or {}
+    target = args["data"] if isinstance(args.get("data"), dict) else args
+    lines = {i.get("item_code"): i for i in invoice.get("items") or [] if isinstance(i, dict)}
+
+    for item in target.get("items") or []:
+        line = lines.get(item.get("item_code")) if isinstance(item, dict) else None
+        if line:
+            item["qty"] = line["qty"]
+            item["rate"] = line["rate"]
+            item.pop("amount", None)
+    return billed
+
+
+def rule_invoice_mismatch(action, risk, facts, cfg):
+    return "invoice_mismatch" if invoice_differences(action, facts, cfg) else None
+
+
 RULES: list[Rule] = [
     rule_new_supplier,
     rule_amount_limit,
     rule_price_deviation,
+    rule_invoice_mismatch,
 ]
 
 
@@ -201,6 +274,16 @@ def describe_hits(
             for code, rate, last, deviation in _price_deviations(action, facts, cfg):
                 details.append(f"{code}: price {format_eur(rate)} instead of {format_eur(last)} {usual} "
                                f"({deviation:+.0%}, allowed is ±{cfg['max_price_deviation']:.0%}).")
+
+        elif hit == "invoice_mismatch":
+            invoice = facts.get("invoice") or {}
+            details.append(
+                "The supplier's invoice does not match order and goods receipt: "
+                + " ".join(invoice_differences(action, facts, cfg))
+                + f" Approve books the invoice as billed ({format_eur(float(invoice.get('total') or 0))})."
+                + " Cancel books nothing: clarify the difference with the supplier,"
+                + " I keep waiting for a corrected invoice."
+            )
 
         elif hit == "rule_data_unavailable":
             error = facts.get("rule_data_error") or "unknown error"

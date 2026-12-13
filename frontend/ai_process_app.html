@@ -1,0 +1,226 @@
+<div id="ai-process-app">
+
+  <!-- ================= SIDEBAR ================= -->
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <h3>Prozesse</h3>
+      <button id="newProcess" type="button" class="btn btn-primary btn-sm">+ Neuer Prozess</button>
+    </div>
+
+    <!-- Dashboard: Übersicht aller Prozesse -->
+    <button id="dashboardButton" type="button" class="process-item dash-nav">
+      <span class="p-icon c-blue" data-icon="chart"></span>
+      <span class="p-body">
+        <span class="p-name">Dashboard</span>
+        <span class="p-sub">Prozesse, Entscheidungen, Autonomie</span>
+      </span>
+    </button>
+
+    <label class="search">
+      <span data-icon="search"></span>
+      <input id="processSearch" type="search" placeholder="Prozesse durchsuchen …" autocomplete="off">
+    </label>
+
+    <div class="process-scroll">
+      <div class="section-head"><span>Aktiv</span><span id="activeCount" class="count">0</span></div>
+      <div id="activeProcessList" class="process-list"></div>
+
+      <div class="section-head"><span>Inaktiv</span><span id="inactiveCount" class="count">0</span></div>
+      <div id="inactiveProcessList" class="process-list"></div>
+    </div>
+  </aside>
+
+  <!-- ================= CHAT ================= -->
+  <main class="chat">
+    <header class="chat-header">
+      <div class="agent">
+        <div class="avatar-wrap">
+          <img id="agentAvatar" class="avatar" alt="Profilbild KI-Mitarbeiter">
+          <span id="agentDot" class="presence online"></span>
+        </div>
+        <div class="agent-text">
+          <div id="agentName" class="agent-name">Erik</div>
+          <div id="agentState" class="agent-state online">KI-Mitarbeiter · online</div>
+        </div>
+      </div>
+
+      <div class="header-chips">
+        <span id="processIdChip" class="chip chip-link" role="button" tabindex="0"
+              title="Im Dashboard öffnen" hidden></span>
+        <span id="autonomyChip" class="chip chip-autonomy" hidden></span>
+        <button id="processStatusButton" type="button" class="status-pill" disabled>Kein Status</button>
+      </div>
+
+      <div class="header-actions">
+        <button id="logButton" type="button" class="icon-btn" title="Agent-Logging" data-icon="terminal"></button>
+        <button id="videoButton" type="button" class="icon-btn" title="Videocall (folgt)" data-icon="video"></button>
+        <button id="callButton" type="button" class="icon-btn call" title="Anrufen" data-icon="phone"></button>
+      </div>
+    </header>
+
+    <section id="chatMessages" class="messages">
+      <div id="messageList">
+        <div class="empty-state">Wähle einen Prozess aus.</div>
+      </div>
+      <!-- Live-Fortschritt des Agenten (wird per Polling gefüllt) -->
+      <div id="agentActivity" hidden></div>
+    </section>
+
+    <form id="chatForm" class="composer">
+      <button id="micButton" type="button" class="icon-btn mic" title="Sprachnachricht aufnehmen" data-icon="mic" disabled></button>
+
+      <div class="composer-field">
+        <textarea id="messageInput" rows="1" placeholder="Nachricht eingeben …" disabled></textarea>
+
+        <div id="recordingBar" class="recording-bar" hidden>
+          <span class="rec-dot"></span>
+          <span id="recordingTime" class="rec-time">0:00</span>
+          <span id="recordingTranscript" class="rec-transcript">Höre zu …</span>
+          <button id="cancelRecording" type="button" class="rec-cancel" title="Aufnahme verwerfen" data-icon="x"></button>
+        </div>
+      </div>
+
+      <button id="sendButton" type="submit" class="send-btn" title="Senden" data-icon="send" disabled></button>
+    </form>
+
+    <!-- Logging-Panel (Platzhalter) -->
+    <aside id="logPanel" class="log-panel" hidden>
+      <div class="log-head">
+        <div>
+          <div class="log-title">Agent-Logging</div>
+          <div id="logSubtitle" class="log-sub">Detaillierte Schritte des Agenten</div>
+        </div>
+        <button id="closeLog" type="button" class="icon-btn small" title="Schließen" data-icon="x"></button>
+      </div>
+      <div class="log-placeholder">
+        <strong>Kommt bald</strong>
+        Hier erscheinen später alle Aktionen des Agenten in Echtzeit:
+        Gedanken, Tool-Calls, ERPNext-Abfragen, Votes und Entscheidungen.
+      </div>
+      <div id="logBody" class="log-body"></div>
+    </aside>
+
+    <!-- Telefon-Modus -->
+    <div id="callOverlay" class="call-overlay" data-state="idle" hidden>
+      <div class="call-top">
+        <span class="call-live"><span class="dot"></span>Anruf</span>
+        <span id="callTimer">0:00</span>
+      </div>
+
+      <div class="call-center">
+        <div class="call-avatar-wrap">
+          <span class="ring r1"></span>
+          <span class="ring r2"></span>
+          <img id="callAvatar" class="call-avatar" alt="">
+        </div>
+        <div id="callName" class="call-name">Erik</div>
+        <div id="callProcess" class="call-process"></div>
+        <div id="callStatus" class="call-status">Verbinde …</div>
+        <div class="call-eq"><span></span><span></span><span></span><span></span><span></span></div>
+      </div>
+
+      <div class="call-subtitles">
+        <p id="callAgentLine" class="line agent"></p>
+        <p id="callUserLine" class="line user"></p>
+      </div>
+
+      <div id="callApproval" class="call-approval" hidden>
+        <div id="callApprovalText" class="call-approval-text"></div>
+        <div class="call-approval-actions">
+          <button id="callApprove" type="button" class="btn btn-primary">Approve</button>
+          <button id="callReject" type="button" class="btn btn-danger-soft">Cancel</button>
+        </div>
+      </div>
+
+      <div class="call-controls">
+        <button id="callMute" type="button" class="call-btn" title="Stummschalten" data-icon="mic"></button>
+        <button id="callHangup" type="button" class="call-btn hangup" title="Auflegen" data-icon="phoneOff"></button>
+      </div>
+      <div class="call-hint">Sag „auflegen“ zum Beenden · Freigaben mit „ja“ / „nein“</div>
+    </div>
+    <!-- Dashboard (ersetzt den Chatbereich, solange es offen ist) -->
+    <section id="dashboardView" class="dash" hidden>
+      <header class="dash-head">
+        <div class="dash-title">
+          <button id="dashBack" type="button" class="icon-btn dash-icon-btn" title="Zurück zur Übersicht" data-icon="arrowLeft" hidden></button>
+          <div>
+            <h2 id="dashTitle">Dashboard</h2>
+            <div id="dashSubtitle" class="dash-sub">Alle Prozesse des KI-Mitarbeiters</div>
+          </div>
+        </div>
+        <div id="dashTabs" class="dash-tabs" role="tablist">
+          <button type="button" class="dash-tab is-active" data-tab="processes">Prozesse</button>
+          <button type="button" class="dash-tab" data-tab="analysis">Auswertung</button>
+        </div>
+        <div class="dash-head-actions">
+          <button id="dashRefresh" type="button" class="icon-btn dash-icon-btn" title="Aktualisieren" data-icon="refresh"></button>
+          <button id="dashClose" type="button" class="btn btn-soft btn-sm">Zum Chat</button>
+        </div>
+      </header>
+
+      <div id="dashFilters" class="dash-filters">
+        <label class="dash-field">
+          <span>Zeitraum</span>
+          <select id="dashDays">
+            <option value="7">7 Tage</option>
+            <option value="30" selected>30 Tage</option>
+            <option value="90">90 Tage</option>
+            <option value="365">1 Jahr</option>
+          </select>
+        </label>
+        <label class="dash-field">
+          <span>Autonomie</span>
+          <select id="dashLevel">
+            <option value="">Alle</option>
+            <option value="L1">L1</option>
+            <option value="L2">L2</option>
+            <option value="L3">L3</option>
+          </select>
+        </label>
+        <label class="dash-field">
+          <span>Zustand</span>
+          <select id="dashState">
+            <option value="">Alle</option>
+            <option value="running">Arbeitet</option>
+            <option value="waiting_user">Wartet auf dich</option>
+            <option value="waiting_email">Wartet auf E-Mail</option>
+            <option value="idle">Bereit</option>
+          </select>
+        </label>
+        <label class="dash-field dash-search">
+          <span>Suche</span>
+          <input id="dashSearch" type="search" placeholder="Name, Beschreibung, ID …" autocomplete="off">
+        </label>
+      </div>
+
+      <div id="dashBody" class="dash-body"></div>
+    </section>
+  </main>
+
+  <!-- ================= DIALOG: NEUER PROZESS ================= -->
+  <dialog id="newProcessDialog">
+    <form id="newProcessForm">
+      <h3>Neuer Prozess</h3>
+
+      <label for="newProcessName">Name</label>
+      <input id="newProcessName" type="text" placeholder="z. B. Bestellung Holzschrauben" required>
+
+      <label for="newProcessDescription">Beschreibung (optional)</label>
+      <textarea id="newProcessDescription" rows="3" placeholder="z. B. Müller GmbH"></textarea>
+
+      <label for="newProcessAutonomy">Autonomiestufe</label>
+      <select id="newProcessAutonomy" required>
+        <option value="L1">L1 – Agent schlägt vor, Mensch entscheidet</option>
+        <option value="L2">L2 – Agent handelt nach Freigabe</option>
+        <option value="L3">L3 – Agent handelt selbstständig</option>
+      </select>
+
+      <div class="dialog-actions">
+        <button type="button" id="cancelNewProcess" class="btn btn-soft">Abbrechen</button>
+        <button type="submit" id="submitNewProcess" class="btn btn-primary">Erstellen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
