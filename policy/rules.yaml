@@ -1,0 +1,73 @@
+version: "1.0"
+company: "Bäcker Peter"
+
+mission: >    # Overall Business Goal
+  Maintain reliable material availability while minimizing
+  procurement costs and capital commitment, and preserving
+  the company's liquidity at all times.
+
+goal_priorities:
+  - supply_availability
+  - procurement_costs
+  - capital_commitment
+
+decision_guidance:
+  - Respect all hard constraints.
+  - Investigate the current situation before planning actions.
+  - Consider existing purchase orders and active mitigations.
+  - Evaluate alternative courses of action when necessary.
+  - Do not invent missing business data.
+  - Escalate if no compliant solution is available.
+  - Take no action if no intervention is necessary.
+  - Never modify human-defined business policies.
+
+supply:
+  guidance:
+    - Maintain sufficient stock to cover expected demand.
+    - Consider seasonal demand and public holidays.
+    - Avoid unnecessary stock and material waste.
+
+  forecast:
+    update_interval_days: 7
+
+  max_stock_coverage_days:
+    flour: 30
+    yeast: 7
+
+finance:
+  currency: EUR
+  monthly_procurement_budget: 10000
+  budget_warning_ratio: 0.80
+  minimum_liquidity_ratio: 0.15
+  revenue_reference_months: 3
+  purchase_order_approval_threshold: 5000
+  payment_approval_required: true
+
+logistics:
+  deliveries_per_day: 1
+  maximum_daily_delivery_weight_kg: 750
+
+  enforce_packaging_units: true
+
+  guidance:
+    - Split deliveries if daily capacity would be exceeded.
+    - Consolidate deliveries where economically reasonable.
+
+suppliers:
+  approved_suppliers_only: true
+  new_supplier_approval_required: true
+  approved_substitute_items_only: true
+  allow_bank_details_changes: false
+
+  guidance:
+    - Prefer reliable suppliers with suitable delivery times.
+    - Use historical lead times when no fixed lead time exists.
+    - Consider procurement costs and delivery reliability.
+
+safety:
+  maximum_write_actions_per_hour: 20
+  maximum_attempts_per_step: 3
+
+  allow_document_deletion: false
+  decision_logging_required: true
+  kill_switch_enabled: true

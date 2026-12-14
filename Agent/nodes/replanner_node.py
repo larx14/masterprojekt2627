@@ -16,10 +16,11 @@ from langchain_core.output_parsers import PydanticOutputParser
 
 from Agent.context import format_documents, format_facts, format_process
 from Agent.models import Plan
-from Agent.prompts import CONDITION_RULES, DATA_RULES
+from Agent.prompts import CONDITION_RULES, DATA_RULES, get_business_rules
 from Agent.state import PlanningState
 from Agent.texts import LANGUAGE_NAME
 from config.llm_connection import LazyLLM
+from policy.loader import PolicyConfigurationError
 
 
 # Replaced by a mock in tests (monkeypatch replanner_node.llm)
@@ -46,6 +47,9 @@ PROCESS CONTEXT (may contain the company's PROCESS PLAYBOOK, follow it):
 
 AVAILABLE TOOLS:
 {tools}
+
+BUSINESS POLICIES:
+{business_rules}
 
 FINISHED STEPS (already executed or skipped, with their results):
 {finished}
@@ -78,6 +82,15 @@ REPLANNING RULES:
 - If the goal cannot be reached, return no steps and explain it in
   missing_info or abort_reason. Never report information as missing that
   is in KNOWN FACTS or DOCUMENTS OF THIS PROCESS.
+- When an action is blocked by a business policy, identify
+  the cause and develop a compliant alternative.
+- Never bypass a governance decision by repeating, renaming
+  or splitting an action to evade a policy.
+- Request additional business information if necessary.
+- If no compliant alternative exists, escalate the conflict
+  instead of violating a hard constraint.
+- Consider existing documents, commitments and active
+  mitigation measures before creating new documents.
 
 {data_rules}
 
@@ -329,23 +342,35 @@ def replanner(state: PlanningState) -> dict:
 
     parser = PydanticOutputParser(pydantic_object=Plan)
 
-    prompt = REPLANNER_PROMPT.format(
-        instruction=(state.get("instruction") or "").strip(),
-        goal=state.get("goal") or "",
-        process=format_process(state),
-        tools=_dump(state.get("available_tools")),
-        finished=_dump(finished_view) if finished_view else "None",
-        failed=_dump(failed_view) if failed_view else "None",
-        reason=reason,
-        facts=format_facts(state),
-        documents=format_documents(state),
-        remaining=_dump(remaining) if remaining else "None",
-        data_rules=DATA_RULES,
-        condition_rules=CONDITION_RULES,
-        language=LANGUAGE_NAME,
-        schema=parser.get_format_instructions()
-    )
+    try:
+        business_rules = get_business_rules()
 
+        prompt = REPLANNER_PROMPT.format(
+            instruction=(state.get("instruction") or "").strip(),
+            goal=state.get("goal") or "",
+            process=format_process(state),
+            tools=_dump(state.get("available_tools")),
+            finished=_dump(finished_view) if finished_view else "None",
+            failed=_dump(failed_view) if failed_view else "None",
+            reason=reason,
+            facts=format_facts(state),
+            documents=format_documents(state),
+            remaining=_dump(remaining) if remaining else "None",
+            data_rules=DATA_RULES,
+            condition_rules=CONDITION_RULES,
+            business_rules=business_rules,
+            language=LANGUAGE_NAME,
+            schema=parser.get_format_instructions()
+        )
+
+    except PolicyConfigurationError as exc:
+        return stop(
+            "replanning_failed",
+            f"Invalid business policy configuration: {exc}"
+        )
+
+
+    
     structured_llm = llm.with_structured_output(
         Plan,
         method="json_mode",
