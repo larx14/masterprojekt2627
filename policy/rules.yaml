@@ -36,22 +36,33 @@ supply:
 
 finance:
   currency: EUR
-  monthly_procurement_budget: 10000
+  monthly_procurement_budget: 15000
   budget_warning_ratio: 0.80
-  minimum_liquidity_ratio: 0.15
+  minimum_liquidity_ratio: 0.2
   revenue_reference_months: 3
   purchase_order_approval_threshold: 5000
-  payment_approval_required: true
+  payment_approval_required: false
 
 logistics:
-  deliveries_per_day: 1
-  maximum_daily_delivery_weight_kg: 750
+  outbound:
+    vehicles: 1
+    trips_per_vehicle_per_day: 1
+    maximum_daily_delivery_weight_kg: 800
 
-  enforce_packaging_units: true
+  procurement:
+    enforce_packaging_units: true
 
   guidance:
-    - Split deliveries if daily capacity would be exceeded.
-    - Consolidate deliveries where economically reasonable.
+    - Ensure that outgoing customer deliveries do not
+      exceed the daily vehicle capacity.
+    - Consider existing customer deliveries before
+      committing to new delivery dates.
+    - Split customer deliveries across multiple days
+      if necessary and permitted.
+    - Obtain approval before changing confirmed
+      customer delivery dates.
+    - Consolidate outgoing deliveries where economically
+      reasonable.
 
 suppliers:
   approved_suppliers_only: true

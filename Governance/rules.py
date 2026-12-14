@@ -15,6 +15,7 @@ error) -> rule_data_unavailable, added by the gate (rules.fail_closed).
 """
 
 from typing import Any, Callable
+from decimal import Decimal
 
 
 Rule = Callable[[dict, str, dict, dict], str | None]
@@ -23,6 +24,19 @@ Rule = Callable[[dict, str, dict, dict], str | None]
 def format_eur(value: float) -> str:
     """1200.5 -> '€1,200.50' (English number format)."""
     return f"€{value:,.2f}"
+
+def _decimal(value: Any) -> Decimal | None:
+    """Convert a numeric value to a finite Decimal."""
+
+    if value is None or isinstance(value, bool):
+        return None
+
+    try:
+        result = Decimal(str(value))
+    except (ValueError, ArithmeticError):
+        return None
+
+    return result if result.is_finite() else None
 
 
 def action_amount(action: dict[str, Any] | None) -> float | None:
@@ -205,6 +219,236 @@ def invoice_as_billed(action: dict, invoice: dict) -> dict:
 def rule_invoice_mismatch(action, risk, facts, cfg):
     return "invoice_mismatch" if invoice_differences(action, facts, cfg) else None
 
+# This function checks for procurement budget 
+def rule_procurement_budget(action, risk, facts, cfg):
+    """Require approval when the monthly budget is reached."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return None
+
+    finance = cfg.get("finance") or {}
+
+    budget = _decimal(
+        finance.get("monthly_procurement_budget")
+    )
+
+    committed = _decimal(
+        facts.get("monthly_committed_amount")
+    )
+
+    amount = _decimal(action_amount(action))
+
+    if (
+        budget is None
+        or budget <= 0
+        or committed is None
+        or committed < 0
+        or amount is None
+        or amount < 0
+    ):
+        return "procurement_budget_data_unavailable"
+
+    if committed + amount >= budget:
+        return "procurement_budget_exceeded"
+
+    return None
+
+# This function checks for liquidity rule 
+def rule_liquidity_reserve(action, risk, facts, cfg):
+    """Prevent actions that violate the minimum liquidity reserve."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") not in (
+        "Purchase Order",
+        "Payment Entry",
+    ):
+        return None
+
+    finance = cfg.get("finance") or {}
+
+    ratio = _decimal(
+        finance.get("minimum_liquidity_ratio")
+    )
+
+    average_revenue = _decimal(
+        facts.get("monthly_average_revenue")
+    )
+
+    projected_liquidity = _decimal(
+        facts.get("projected_liquidity_after_action")
+    )
+
+    if (
+        ratio is None
+        or not 0 <= ratio <= 1
+        or average_revenue is None
+        or average_revenue < 0
+        or projected_liquidity is None
+    ):
+        return "liquidity_data_unavailable"
+
+    minimum_reserve = average_revenue * ratio
+
+    if projected_liquidity < minimum_reserve:
+        return "liquidity_reserve_violated"
+
+    return None
+
+def rule_daily_delivery_capacity(action, risk, facts, cfg):
+    """Prevent outgoing deliveries exceeding the daily vehicle capacity."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Sales Order":
+        return None
+
+    outbound = (
+        cfg.get("logistics", {})
+        .get("outbound", {})
+    )
+
+    maximum_weight = _decimal(
+        outbound.get("maximum_daily_delivery_weight_kg")
+    )
+
+    projected_weights = facts.get(
+        "projected_outbound_delivery_weights_kg"
+    )
+
+    if (
+        maximum_weight is None
+        or maximum_weight <= 0
+        or not isinstance(projected_weights, dict)
+        or not projected_weights
+    ):
+        return "delivery_capacity_data_unavailable"
+
+    for delivery_date, weight in projected_weights.items():
+
+        weight = _decimal(weight)
+
+        if weight is None or weight < 0:
+            return "delivery_capacity_data_unavailable"
+
+        if weight > maximum_weight:
+            return "daily_delivery_capacity_exceeded"
+
+    return None
+
+def rule_packaging_unit(action, risk, facts, cfg):
+    """Require purchase quantities to match packaging units."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return None
+
+    logistics = cfg.get("logistics") or {}
+
+    if not logistics.get("enforce_packaging_units", True):
+        return None
+
+    packaging_units = facts.get("packaging_units")
+
+    if not isinstance(packaging_units, dict):
+        return "packaging_data_unavailable"
+
+    items = args.get("items")
+
+    if not isinstance(items, list) or not items:
+        return "packaging_data_unavailable"
+
+    for item in items:
+
+        item_code = item.get("item_code")
+
+        quantity = _decimal(item.get("qty"))
+
+        conversion_factor = _decimal(
+            item.get("conversion_factor", 1)
+        )
+
+        packaging_unit = _decimal(
+            packaging_units.get(item_code)
+        )
+
+        if (
+            quantity is None
+            or quantity <= 0
+            or conversion_factor is None
+            or conversion_factor <= 0
+            or packaging_unit is None
+            or packaging_unit <= 0
+        ):
+            return "packaging_data_unavailable"
+
+        stock_quantity = quantity * conversion_factor
+
+        if stock_quantity % packaging_unit != 0:
+            return "invalid_packaging_quantity"
+
+    return None
+
+def rule_max_stock_coverage(action, risk, facts, cfg):
+    """Prevent purchases exceeding the maximum stock coverage."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return None
+
+    limits = (
+        cfg.get("supply", {})
+        .get("max_stock_coverage_days", {})
+    )
+
+    projected_coverage = facts.get(
+        "projected_stock_coverage_days"
+    )
+
+    if not isinstance(projected_coverage, dict):
+        return "stock_coverage_data_unavailable"
+
+    for item in args.get("items") or []:
+
+        item_code = item.get("item_code")
+
+        maximum = _decimal(limits.get(item_code))
+        coverage = _decimal(
+            projected_coverage.get(item_code)
+        )
+
+        if (
+            maximum is None
+            or maximum <= 0
+            or coverage is None
+            or coverage < 0
+        ):
+            return "stock_coverage_data_unavailable"
+
+        if coverage > maximum:
+            return "maximum_stock_coverage_exceeded"
+
+    return None
+
+def rule_payment_approval(action, risk, facts, cfg):
+    """Require human approval for payments if configured."""
+
+    args = action.get("args") or {}
+    finance = cfg.get("finance") or {}
+
+    if (
+        finance.get("payment_approval_required", False)
+        and args.get("doctype") == "Payment Entry"
+        and risk == "payment"
+    ):
+        return "payment_approval_required"
+
+    return None
+
 
 RULES: list[Rule] = [
     rule_new_supplier,
@@ -213,6 +457,14 @@ RULES: list[Rule] = [
     rule_invoice_mismatch,
 ]
 
+BUSINESS_RULES: list[Rule] = [
+    rule_procurement_budget,
+    rule_liquidity_reserve,
+    rule_daily_delivery_capacity,
+    rule_packaging_unit,
+    rule_max_stock_coverage,
+    rule_payment_approval,
+]
 
 def check_rules(
     action: dict[str, Any],
@@ -239,6 +491,30 @@ def check_rules(
 
     return hits
 
+def check_business_rules(
+    action: dict[str, Any],
+    risk: str,
+    facts: dict[str, Any] | None,
+    cfg: dict[str, Any],
+) -> list[str]:
+    """Return all violated business policies."""
+
+    if risk == "read":
+        return []
+
+    facts = facts or {}
+    action = _flat(action)
+
+    hits = []
+
+    for rule in BUSINESS_RULES:
+
+        hit = rule(action, risk, facts, cfg)
+
+        if hit:
+            hits.append(hit)
+
+    return hits
 
 def describe_hits(
     hits: list[str],
@@ -301,3 +577,28 @@ def _flat(action):
     if isinstance(args.get("data"), dict):
         return {**action, "args": {"doctype": args.get("doctype"), **args["data"]}}
     return action
+
+BLOCKING_RULE_HITS = frozenset({
+    "liquidity_reserve_violated",
+    "daily_delivery_capacity_exceeded",
+    "invalid_packaging_quantity",
+    "maximum_stock_coverage_exceeded",
+
+    "procurement_budget_data_unavailable",
+    "liquidity_data_unavailable",
+    "delivery_capacity_data_unavailable",
+    "packaging_data_unavailable",
+    "stock_coverage_data_unavailable",
+})
+
+
+APPROVAL_RULE_HITS = frozenset({
+    "procurement_budget_exceeded",
+    "payment_approval_required",
+})
+
+
+def has_blocking_rule_hit(hits: list[str]) -> bool:
+    """Return whether a non-overridable policy was violated."""
+
+    return any(hit in BLOCKING_RULE_HITS for hit in hits)

@@ -41,8 +41,8 @@ from Governance.rules import _flat, action_supplier
 
 
 # Fields of a loaded document the rules look at
-HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount")
-ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor")
+HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount",  "company", "transaction_date", "schedule_date", "currency",)
+ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom",  )
 
 
 class Source(Protocol):

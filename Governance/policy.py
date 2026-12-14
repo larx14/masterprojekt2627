@@ -6,6 +6,7 @@ Decisions:
 - more_samples  disagreement, sample more candidates first
 - escalate      a human must approve, select or correct
 - needs_human   required information is missing
+- blocked       a non-overridable business policy prevents execution
 
 Autonomy levels:
 - L1 assisted:   every write action needs approval
@@ -21,6 +22,7 @@ from typing import Any
 
 from Governance.config import AUTONOMY_LEVELS
 from Governance.fingerprint import INVALID, MISSING
+from Governance.rules import has_blocking_rule_hit
 
 
 def choose_for_l3(scored: dict[str, Any]) -> dict[str, Any]:
@@ -51,16 +53,18 @@ def choose_for_l3(scored: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def decide(
+
+
+"""def decide(
     scored: dict[str, Any],
     risk: str,
     rule_hits: list[str],
     level: str,
     cfg: dict[str, Any]
 ) -> tuple[str, str, float | None]:
-    """
-    Return (decision, reason, threshold).
-    """
+
+   # Return (decision, reason, threshold).
+    
 
     if level not in AUTONOMY_LEVELS:
         raise ValueError(f"Unknown autonomy level '{level}'.")
@@ -121,3 +125,120 @@ def decide(
         return "auto", f"Confidence {conf:.2f} >= threshold {threshold:.2f} ({risk}).", threshold
 
     return "escalate", f"Confidence {conf:.2f} < threshold {threshold:.2f} ({risk}).", threshold
+"""
+
+def decide(
+    scored: dict[str, Any],
+    risk: str,
+    rule_hits: list[str],
+    level: str,
+    cfg: dict[str, Any]
+) -> tuple[str, str, float | None]:
+    """
+    Return (decision, reason, threshold).
+
+    Non-overridable business constraints prevent execution
+    independently of confidence and autonomy level.
+    """
+
+    if level not in AUTONOMY_LEVELS:
+        raise ValueError(f"Unknown autonomy level '{level}'.")
+
+    threshold = cfg["thresholds"][risk] if level == "L2" else None
+    conf = scored["conf_consistency"]
+    n = scored["n"]
+    n_max = int(cfg["sampling"]["n_max"])
+
+    # 1. Read-only actions are always allowed.
+    if risk == "read":
+        return "auto", "Read-only action.", threshold
+
+    # 2. Adaptive sampling: disagreement -> sample more first.
+    # Done on every level so calibration data is comparable.
+    if conf < 1.0 and n < n_max:
+        return (
+            "more_samples",
+            f"{scored['n_clusters']} variants in {n} samples.",
+            threshold,
+        )
+
+    # 3. Content-related special cases.
+    if scored["winner_key"] == MISSING:
+        return (
+            "needs_human",
+            "Most samples report missing information.",
+            threshold,
+        )
+
+    if scored["winner_key"] == INVALID:
+        return (
+            "escalate",
+            "Most samples produced no valid action.",
+            threshold,
+        )
+
+    # 4. Non-overridable business constraints.
+    if has_blocking_rule_hit(rule_hits):
+        return (
+            "blocked",
+            f"Business constraints violated: {', '.join(rule_hits)}.",
+            threshold,
+        )
+
+    # 5. Rules requiring human approval.
+    if rule_hits:
+        return (
+            "escalate",
+            f"Approval rules triggered: {', '.join(rule_hits)}.",
+            threshold,
+        )
+
+    # 6. Autonomy level.
+    if level == "L1":
+        return (
+            "escalate",
+            "L1: every write action requires approval.",
+            threshold,
+        )
+
+    if level == "L3":
+        if risk == "payment" and (
+            cfg.get("payment") or {}
+        ).get("escalate_on_l3"):
+            return (
+                "escalate",
+                "L3: payments require human approval.",
+                threshold,
+            )
+
+        if scored.get("l3_choice") or conf < 1.0:
+            return (
+                "auto",
+                "L3: own decision for the largest executable "
+                f"variant ({conf:.2f} of the samples).",
+                threshold,
+            )
+
+        return "auto", "L3: autonomous execution.", threshold
+
+    if scored["tie"]:
+        return (
+            "escalate",
+            "Tie between the two largest variants.",
+            threshold,
+        )
+
+    if conf >= threshold:
+        return (
+            "auto",
+            f"Confidence {conf:.2f} >= threshold "
+            f"{threshold:.2f} ({risk}).",
+            threshold,
+        )
+
+    return (
+        "escalate",
+        f"Confidence {conf:.2f} < threshold "
+        f"{threshold:.2f} ({risk}).",
+        threshold,
+    )
