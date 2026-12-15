@@ -67,6 +67,9 @@ class Source(Protocol):
     def unbilled_purchase_commitments( self,  company: str,  as_of: str,) -> dict[str, Decimal]: ...
     def open_sales_orders( self, company: str,) -> list[dict[str, Any]]: ...
     def item_weights(self, item_codes: list[str],) -> dict[str, Decimal]: ...
+    def packaging_units( self, item_codes: list[str],) -> dict[str, Decimal]: ...
+    def stock_quantities( self, company: str, item_codes: list[str],) -> dict[str, dict[str, Decimal]]: ...
+    def daily_consumption( self,  company: str, item_codes: list[str],) -> dict[str, Decimal]: ...
 
 def _required_decimal(value: Any) -> Decimal:
     """Return a finite Decimal or raise an error."""
@@ -532,6 +535,133 @@ class ERPNextSource:
 
         return weights
 
+    def packaging_units(
+        self,
+        item_codes: list[str],
+    ) -> dict[str, Decimal]:
+        """Load purchase packaging units from item master data."""
+
+        result = {}
+
+        for code in sorted(set(item_codes)):
+
+            item = self.get_doc("Item", code)
+
+            if not isinstance(item, dict):
+                raise LookupError(
+                    f"Item {code} not found."
+                )
+
+            result[code] = item_packaging_unit(item)
+
+        return result
+
+    def stock_quantities(
+        self,
+        company: str,
+        item_codes: list[str],
+    ) -> dict[str, dict[str, Decimal]]:
+        """Return actual and ordered stock quantities per item."""
+
+        if not item_codes:
+            return {}
+
+        client = self._client()
+
+        warehouse_filters = [
+            ["company", "=", company],
+        ]
+
+        warehouses = client.get_list(
+            "Warehouse",
+            warehouse_filters,
+            ["name"],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Warehouse",
+            warehouse_filters,
+        )
+
+        if len(warehouses) != expected_count:
+            raise RuntimeError(
+                "Incomplete warehouse data."
+            )
+
+        if not warehouses:
+            raise LookupError(
+                f"No warehouses found for {company}."
+            )
+
+        warehouse_names = [
+            warehouse["name"]
+            for warehouse in warehouses
+        ]
+
+        filters = [
+            ["item_code", "in", list(item_codes)],
+            ["warehouse", "in", warehouse_names],
+        ]
+
+        rows = client.get_list(
+            "Bin",
+            filters,
+            [
+                "item_code",
+                "actual_qty",
+                "ordered_qty",
+            ],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Bin",
+            filters,
+        )
+
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                "Incomplete inventory data."
+            )
+
+        result = {
+            code: {
+                "actual_qty": Decimal("0"),
+                "ordered_qty": Decimal("0"),
+            }
+            for code in item_codes
+        }
+
+        for row in rows:
+
+            code = row["item_code"]
+
+            actual_qty = _required_decimal(
+                row.get("actual_qty")
+            )
+
+            ordered_qty = _required_decimal(
+                row.get("ordered_qty")
+            )
+
+            if ordered_qty < 0:
+                raise ValueError(
+                    f"Invalid ordered quantity for {code}."
+                )
+
+            result[code]["actual_qty"] += actual_qty
+            result[code]["ordered_qty"] += ordered_qty
+
+        return result
+    
+    def daily_consumption( self, company: str,  item_codes: list[str], ) -> dict[str, Decimal]:
+        """Return the latest validated daily demand forecast."""
+
+        raise NotImplementedError(
+            "Forecast data source has not been integrated yet."
+        )
+
 
 class StaticSource:
     """
@@ -542,7 +672,8 @@ class StaticSource:
 
     def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None,
                  supplier_rates=None, submitted_sales=None, costs=None, procurement_commitments=None, sales_invoices=None, 
-                 liquid_balances=None, purchase_liabilities=None, unbilled_commitments=None, sales_orders=None, weights=None,):
+                 liquid_balances=None, purchase_liabilities=None, unbilled_commitments=None, sales_orders=None, weights=None, packaging=None,
+                 stock=None, consumption=None,):
         self.documents = documents or {}            # {(doctype, name): doc}
         self.orders = submitted_orders              # {supplier: count} or None
         self.rates = last_rates or {}               # {item_code: rate}
@@ -558,6 +689,9 @@ class StaticSource:
         self.unbilled_commitments = unbilled_commitments
         self.sales_orders = sales_orders
         self.weights = weights
+        self.packaging = packaging
+        self.stock = stock
+        self.consumption = consumption
 
 
     def _call(self, name):
@@ -788,6 +922,123 @@ class StaticSource:
                 result[code] = weight
 
             return result
+
+    def packaging_units(
+        self,
+        item_codes: list[str],
+    ) -> dict[str, Decimal]:
+        """Return static packaging units for tests."""
+
+        self._call("packaging_units")
+
+        if self.packaging is None:
+            raise LookupError(
+                "No static packaging data configured."
+            )
+
+        result = {}
+
+        for code in sorted(set(item_codes)):
+
+            if code not in self.packaging:
+                raise LookupError(
+                    f"Missing packaging unit for item {code}."
+                )
+
+            unit = _required_decimal(
+                self.packaging[code]
+            )
+
+            if unit <= 0:
+                raise ValueError(
+                    f"Invalid packaging unit for item {code}."
+                )
+
+            result[code] = unit
+
+        return result
+
+    def stock_quantities(
+        self,
+        company: str,
+        item_codes: list[str],
+    ) -> dict[str, dict[str, Decimal]]:
+        """Return static inventory quantities for tests."""
+
+        self._call("stock_quantities")
+
+        if self.stock is None or company not in self.stock:
+            raise LookupError(
+                f"No stock data configured for {company}."
+            )
+
+        company_stock = self.stock[company]
+
+        result = {}
+
+        for code in item_codes:
+
+            if code not in company_stock:
+                raise LookupError(
+                    f"Missing stock data for {code}."
+                )
+
+            entry = company_stock[code]
+
+            result[code] = {
+                "actual_qty": _required_decimal(
+                    entry.get("actual_qty")
+                ),
+                "ordered_qty": _required_decimal(
+                    entry.get("ordered_qty")
+                ),
+            }
+
+        return result
+
+
+    def daily_consumption(
+            self,
+            company: str,
+            item_codes: list[str],
+        ) -> dict[str, Decimal]:
+            """Return static daily demand forecasts for tests."""
+
+            self._call("daily_consumption")
+
+            if (
+                self.consumption is None
+                or company not in self.consumption
+            ):
+                raise LookupError(
+                    f"No forecast data configured for {company}."
+                )
+
+            forecasts = self.consumption[company]
+
+            result = {}
+
+            for code in item_codes:
+
+                if code not in forecasts:
+                    raise LookupError(
+                        f"Missing forecast for {code}."
+                    )
+
+                consumption = _required_decimal(
+                    forecasts[code]
+                )
+
+                if consumption <= 0:
+                    raise ValueError(
+                        f"Invalid daily consumption for {code}."
+                    )
+
+                result[code] = consumption
+
+            return result
+
+    
 
     
 
@@ -1413,6 +1664,280 @@ def load_delivery_capacity_facts(
     facts["projected_outbound_delivery_weights_kg"] = (
         projected_weights
     )
+
+def item_packaging_unit(
+    item: dict[str, Any],
+) -> Decimal:
+    """Return the purchase packaging size in stock units."""
+
+    stock_uom = item.get("stock_uom")
+    purchase_uom = item.get("purchase_uom")
+
+    if not stock_uom or not purchase_uom:
+        raise ValueError(
+            f"Missing UOM configuration for item "
+            f"{item.get('name')}."
+        )
+
+    if purchase_uom == stock_uom:
+        return Decimal("1")
+
+    conversions = [
+        row
+        for row in item.get("uoms") or []
+        if row.get("uom") == purchase_uom
+    ]
+
+    if len(conversions) != 1:
+        raise ValueError(
+            f"Missing or ambiguous purchase UOM "
+            f"conversion for item {item.get('name')}."
+        )
+
+    factor = _required_decimal(
+        conversions[0].get("conversion_factor")
+    )
+
+    if factor <= 0:
+        raise ValueError(
+            f"Invalid packaging unit for item "
+            f"{item.get('name')}."
+        )
+
+    return factor
+
+def load_packaging_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Load packaging requirements for purchase order items."""
+
+    args = _flat(action).get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return
+
+    facts.pop("packaging_units", None)
+
+    procurement = (
+        business_cfg.get("logistics", {})
+        .get("procurement", {})
+    )
+
+    if not procurement.get(
+        "enforce_packaging_units", True
+    ):
+        return
+
+    items = args.get("items")
+
+    if not isinstance(items, list) or not items:
+        raise ValueError(
+            "Purchase Order contains no valid items."
+        )
+
+    item_codes = set()
+
+    for item in items:
+
+        if not isinstance(item, dict):
+            raise ValueError(
+                "Invalid purchase order item."
+            )
+
+        code = item.get("item_code")
+
+        if not code:
+            raise ValueError(
+                "Missing purchase order item code."
+            )
+
+        item_codes.add(code)
+
+    facts["packaging_units"] = (
+        source.packaging_units(
+            sorted(item_codes)
+        )
+    )
+
+
+def purchase_order_stock_quantities(
+        order: dict[str, Any],
+    ) -> dict[str, Decimal]:
+    """Aggregate purchase quantities in stock units."""
+
+    items = order.get("items")
+
+    if not isinstance(items, list) or not items:
+        raise ValueError(
+            "Purchase Order contains no valid items."
+        )
+
+    result = {}
+
+    for item in items:
+
+        if not isinstance(item, dict):
+            raise ValueError(
+                "Invalid purchase order item."
+            )
+
+        code = item.get("item_code")
+
+        if not code:
+            raise ValueError(
+                "Missing purchase order item code."
+            )
+
+        qty = _required_decimal(
+            item.get("qty")
+        )
+
+        conversion_factor = _required_decimal(
+            item.get("conversion_factor")
+        )
+
+        if qty <= 0 or conversion_factor <= 0:
+            raise ValueError(
+                f"Invalid purchase quantity for {code}."
+            )
+
+        stock_qty = qty * conversion_factor
+
+        result[code] = (
+            result.get(code, Decimal("0"))
+            + stock_qty
+        )
+
+    return result
+
+def calculate_projected_stock_coverage(
+    actual_qty: Decimal,
+    ordered_qty: Decimal,
+    new_qty: Decimal,
+    daily_consumption: Decimal,
+) -> Decimal:
+    """Calculate projected inventory coverage in days."""
+
+    if any(
+        not value.is_finite()
+        for value in (
+            actual_qty,
+            ordered_qty,
+            new_qty,
+            daily_consumption,
+        )
+    ):
+        raise ValueError(
+            "Non-finite stock coverage input."
+        )
+
+    if ordered_qty < 0 or new_qty < 0:
+        raise ValueError(
+            "Purchase quantities cannot be negative."
+        )
+
+    if daily_consumption <= 0:
+        raise ValueError(
+            "Daily consumption must be positive."
+        )
+
+    projected_stock = (
+        max(actual_qty, Decimal("0"))
+        + ordered_qty
+        + new_qty
+    )
+
+    return projected_stock / daily_consumption
+
+def load_stock_coverage_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Load projected inventory coverage for a purchase order."""
+
+    args = _flat(action).get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return
+
+    facts.pop(
+        "projected_stock_coverage_days",
+        None,
+    )
+
+    if action.get("tool") not in (
+        "erp_create",
+        "erp_submit",
+    ):
+        raise ValueError(
+            "Stock coverage calculation for purchase order "
+            "updates is not supported yet."
+        )
+
+    if (
+        action.get("tool") == "erp_submit"
+        and args.get("docstatus") != 0
+    ):
+        raise ValueError(
+            "Stock coverage requires an unsubmitted purchase order."
+        )
+
+    company = args.get("company")
+
+    if not company:
+        raise ValueError(
+            "Company is required for stock coverage checks."
+        )
+
+    quantities = purchase_order_stock_quantities(
+        args
+    )
+
+    item_codes = sorted(quantities)
+
+    stock = source.stock_quantities(
+        company=company,
+        item_codes=item_codes,
+    )
+
+    forecasts = source.daily_consumption(
+        company=company,
+        item_codes=item_codes,
+    )
+
+    coverage = {}
+
+    for code in item_codes:
+
+        if code not in stock:
+            raise LookupError(
+                f"Missing stock data for {code}."
+            )
+
+        if code not in forecasts:
+            raise LookupError(
+                f"Missing forecast for {code}."
+            )
+
+        item_stock = stock[code]
+
+        coverage[code] = (
+            calculate_projected_stock_coverage(
+                actual_qty=item_stock["actual_qty"],
+                ordered_qty=item_stock["ordered_qty"],
+                new_qty=quantities[code],
+                daily_consumption=forecasts[code],
+            )
+        )
+
+    facts["projected_stock_coverage_days"] = coverage
+
+
 
 def load_business_facts(
     action: dict[str, Any],

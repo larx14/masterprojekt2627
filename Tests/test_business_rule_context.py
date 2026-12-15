@@ -16,6 +16,11 @@ from Governance.rule_context import (
     sales_order_delivery_weights,
     calculate_projected_delivery_weights,
     load_delivery_capacity_facts,
+    item_packaging_unit,
+    load_packaging_facts,
+    purchase_order_stock_quantities,
+    calculate_projected_stock_coverage,
+    load_stock_coverage_facts,
     
 )
 
@@ -24,6 +29,9 @@ from Governance.rules import (
     has_blocking_rule_hit,
     _flat,
     rule_daily_delivery_capacity,
+    rule_packaging_unit,
+    rule_max_stock_coverage,
+    
 
 )
 
@@ -1215,4 +1223,496 @@ def test_complete_delivery_capacity_check(
     if expected_hit:
         assert has_blocking_rule_hit([result])
 
+
+# --------------------------------------------------
+# Packaging unit master data
+# --------------------------------------------------
+
+def test_item_packaging_unit():
+
+    item = {
+        "name": "RM-001",
+        "stock_uom": "Kg",
+        "purchase_uom": "Bag",
+        "uoms": [
+            {
+                "uom": "Bag",
+                "conversion_factor": 25,
+            }
+        ],
+    }
+
+    assert item_packaging_unit(item) == Decimal("25")
+
+
+def test_identical_purchase_and_stock_uom():
+
+    item = {
+        "name": "RM-001",
+        "stock_uom": "Kg",
+        "purchase_uom": "Kg",
+    }
+
+    assert item_packaging_unit(item) == Decimal("1")
+
+
+def test_fractional_packaging_unit():
+
+    item = {
+        "name": "RM-002",
+        "stock_uom": "Kg",
+        "purchase_uom": "Pack",
+        "uoms": [
+            {
+                "uom": "Pack",
+                "conversion_factor": 0.5,
+            }
+        ],
+    }
+
+    assert item_packaging_unit(item) == Decimal("0.5")
+
+
+def test_missing_purchase_uom():
+
+    item = {
+        "name": "RM-001",
+        "stock_uom": "Kg",
+    }
+
+    with pytest.raises(ValueError):
+        item_packaging_unit(item)
+
+
+def test_missing_packaging_conversion():
+
+    item = {
+        "name": "RM-001",
+        "stock_uom": "Kg",
+        "purchase_uom": "Bag",
+        "uoms": [],
+    }
+
+    with pytest.raises(ValueError):
+        item_packaging_unit(item)
+
+
+def test_invalid_packaging_conversion():
+
+    item = {
+        "name": "RM-001",
+        "stock_uom": "Kg",
+        "purchase_uom": "Bag",
+        "uoms": [
+            {
+                "uom": "Bag",
+                "conversion_factor": 0,
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError):
+        item_packaging_unit(item)
+
+
+@pytest.fixture
+def packaging_source():
+
+    return StaticSource(
+        packaging={
+            "RM-001": 25,
+            "RM-002": 0.5,
+        }
+    )
+
+
+@pytest.fixture
+def packaging_config():
+
+    return {
+        "logistics": {
+            "procurement": {
+                "enforce_packaging_units": True,
+            }
+        }
+    }
+
+
+@pytest.fixture
+def packaging_purchase_order():
+
+    return {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "data": {
+                "company": "Test Company",
+                "items": [
+                    {
+                        "item_code": "RM-001",
+                        "qty": 100,
+                        "conversion_factor": 1,
+                    }
+                ],
+            },
+        },
+    }
+
+
+def test_load_packaging_facts(
+    packaging_source,
+    packaging_config,
+    packaging_purchase_order,
+):
+
+    facts = {}
+
+    load_packaging_facts(
+        action=packaging_purchase_order,
+        facts=facts,
+        source=packaging_source,
+        business_cfg=packaging_config,
+    )
+
+    assert facts["packaging_units"] == {
+        "RM-001": Decimal("25"),
+    }
+
+
+def test_missing_packaging_data():
+
+    source = StaticSource()
+
+    with pytest.raises(LookupError):
+        source.packaging_units(["RM-001"])
+
+
+def test_packaging_ignores_sales_order(
+    packaging_source,
+    packaging_config,
+):
+
+    action = {
+        "args": {
+            "doctype": "Sales Order",
+        },
+    }
+
+    facts = {}
+
+    load_packaging_facts(
+        action=action,
+        facts=facts,
+        source=packaging_source,
+        business_cfg=packaging_config,
+    )
+
+    assert facts == {}
+    assert packaging_source.calls == []
+
+
+def test_packaging_check_disabled(
+    packaging_source,
+    packaging_purchase_order,
+):
+
+    cfg = {
+        "logistics": {
+            "procurement": {
+                "enforce_packaging_units": False,
+            }
+        }
+    }
+
+    facts = {}
+
+    load_packaging_facts(
+        action=packaging_purchase_order,
+        facts=facts,
+        source=packaging_source,
+        business_cfg=cfg,
+    )
+
+    assert facts == {}
+    assert packaging_source.calls == []
+
+@pytest.mark.parametrize(
+    "quantity, conversion_factor, expected_hit",
+    [
+        (100, 1, None),
+        (80, 1, "invalid_packaging_quantity"),
+        (3, 25, None),
+        (2.5, 25, "invalid_packaging_quantity"),
+    ],
+)
+def test_complete_packaging_check(
+    packaging_source,
+    packaging_config,
+    packaging_purchase_order,
+    quantity,
+    conversion_factor,
+    expected_hit,
+):
+
+    item = packaging_purchase_order[
+        "args"
+    ]["data"]["items"][0]
+
+    item["qty"] = quantity
+    item["conversion_factor"] = conversion_factor
+
+    facts = {}
+
+    load_packaging_facts(
+        action=packaging_purchase_order,
+        facts=facts,
+        source=packaging_source,
+        business_cfg=packaging_config,
+    )
+
+    result = rule_packaging_unit(
+        _flat(packaging_purchase_order),
+        "draft",
+        facts,
+        packaging_config,
+    )
+
+    assert result == expected_hit
+
+    if expected_hit:
+        assert has_blocking_rule_hit([result])
+
+
+@pytest.fixture
+def stock_source():
+
+    return StaticSource(
+        stock={
+            "Test Company": {
+                "RM-001": {
+                    "actual_qty": 100,
+                    "ordered_qty": 200,
+                },
+                "RM-002": {
+                    "actual_qty": 20,
+                    "ordered_qty": 10,
+                },
+            }
+        },
+        consumption={
+            "Test Company": {
+                "RM-001": 20,
+                "RM-002": 5,
+            }
+        },
+    )
+
+
+@pytest.fixture
+def stock_coverage_config():
+
+    return {
+        "supply": {
+            "max_stock_coverage_days": {
+                "RM-001": 30,
+                "RM-002": 7,
+            }
+        }
+    }
+
+
+@pytest.fixture
+def stock_purchase_order():
+
+    return {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "data": {
+                "company": "Test Company",
+                "items": [
+                    {
+                        "item_code": "RM-001",
+                        "qty": 200,
+                        "conversion_factor": 1,
+                    }
+                ],
+            },
+        },
+    }
+
+def test_purchase_order_stock_quantities():
+
+    order = {
+        "items": [
+            {
+                "item_code": "RM-001",
+                "qty": 3,
+                "conversion_factor": 25,
+            },
+            {
+                "item_code": "RM-001",
+                "qty": 2,
+                "conversion_factor": 25,
+            },
+        ]
+    }
+
+    result = purchase_order_stock_quantities(order)
+
+    assert result == {
+        "RM-001": Decimal("125"),
+    }
+
+
+def test_calculate_projected_stock_coverage():
+
+    result = calculate_projected_stock_coverage(
+        actual_qty=Decimal("100"),
+        ordered_qty=Decimal("200"),
+        new_qty=Decimal("200"),
+        daily_consumption=Decimal("20"),
+    )
+
+    assert result == Decimal("25")
+
+
+def test_zero_daily_consumption():
+
+    with pytest.raises(ValueError):
+
+        calculate_projected_stock_coverage(
+            actual_qty=Decimal("100"),
+            ordered_qty=Decimal("200"),
+            new_qty=Decimal("200"),
+            daily_consumption=Decimal("0"),
+        )
+
+
+def test_negative_ordered_quantity():
+
+    with pytest.raises(ValueError):
+
+        calculate_projected_stock_coverage(
+            actual_qty=Decimal("100"),
+            ordered_qty=Decimal("-200"),
+            new_qty=Decimal("200"),
+            daily_consumption=Decimal("20"),
+        )
+
+
+def test_missing_forecast():
+
+    source = StaticSource()
+
+    with pytest.raises(LookupError):
+        source.daily_consumption(
+            company="Test Company",
+            item_codes=["RM-001"],
+        )
+
+
+def test_load_stock_coverage_facts(
+    stock_source,
+    stock_coverage_config,
+    stock_purchase_order,
+):
+
+    facts = {}
+
+    load_stock_coverage_facts(
+        action=stock_purchase_order,
+        facts=facts,
+        source=stock_source,
+        business_cfg=stock_coverage_config,
+    )
+
+    assert facts[
+        "projected_stock_coverage_days"
+    ] == {
+        "RM-001": Decimal("25"),
+    }
+
+
+def test_stock_coverage_ignores_sales_order(
+    stock_source,
+    stock_coverage_config,
+):
+
+    action = {
+        "args": {
+            "doctype": "Sales Order",
+        },
+    }
+
+    facts = {}
+
+    load_stock_coverage_facts(
+        action=action,
+        facts=facts,
+        source=stock_source,
+        business_cfg=stock_coverage_config,
+    )
+
+    assert facts == {}
+    assert stock_source.calls == []
+
+
+def test_stock_coverage_update_requires_validation(
+    stock_source,
+    stock_coverage_config,
+    stock_purchase_order,
+):
+
+    stock_purchase_order["tool"] = "erp_update_order"
+
+    with pytest.raises(ValueError):
+        load_stock_coverage_facts(
+            action=stock_purchase_order,
+            facts={},
+            source=stock_source,
+            business_cfg=stock_coverage_config,
+        )
+
+
+@pytest.mark.parametrize(
+    "quantity, expected_hit",
+    [
+        (200, None),
+        (300, None),
+        (400, "maximum_stock_coverage_exceeded"),
+    ],
+)
+def test_complete_stock_coverage_check(
+    stock_source,
+    stock_coverage_config,
+    stock_purchase_order,
+    quantity,
+    expected_hit,
+):
+
+    stock_purchase_order[
+        "args"
+    ]["data"]["items"][0]["qty"] = quantity
+
+    facts = {}
+
+    load_stock_coverage_facts(
+        action=stock_purchase_order,
+        facts=facts,
+        source=stock_source,
+        business_cfg=stock_coverage_config,
+    )
+
+    result = rule_max_stock_coverage(
+        _flat(stock_purchase_order),
+        "draft",
+        facts,
+        stock_coverage_config,
+    )
+
+    assert result == expected_hit
+
+    if expected_hit:
+        assert has_blocking_rule_hit([result])
 
