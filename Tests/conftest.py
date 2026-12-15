@@ -4,8 +4,9 @@ and DeepSeek:
 
 - hard-rule data (Governance/rule_context.py): an empty static source;
   tests that need rule data set their own StaticSource
-- decision log, process documents, invoice inbox: in-memory backends
-  instead of the Supabase tables
+- decision log, process documents, invoice inbox, e-mails, follow-ups,
+  notes: in-memory backends instead of the Supabase tables
+- the Investigator is off (INVESTIGATOR=off), except in its own tests
 
 Live tests against the real systems are in Tests/manual (run by hand).
 """
@@ -17,10 +18,14 @@ import pytest
 # The test suite does not depend on the switch in Governance/config.yaml
 # (Tests/test_sampling_modes.py tests "ensemble" explicitly).
 os.environ["SAMPLING_MODE"] = "single"
+# The graph tests mock Planner & Co.; the Investigator (an extra LLM loop)
+# is tested on its own (Tests/test_investigator.py).
+os.environ["INVESTIGATOR"] = "off"
 
 from Governance import decision_log, rule_context
-from Mail import invoice_inbox
-from services import process_documents
+from Mail import invoice_inbox, mail_store
+from autonomy import agenda
+from services import agent_notes, process_documents
 
 
 @pytest.fixture(autouse=True)
@@ -53,3 +58,16 @@ def _invoice_inbox_in_memory():
     invoice_inbox.set_backend(invoice_inbox.MemoryBackend())
     yield
     invoice_inbox.set_backend(old)
+
+
+@pytest.fixture(autouse=True)
+def _agent_data_in_memory():
+    """E-mails, follow-ups and notes of the agent (sql/006) in memory."""
+    old = (mail_store.get_backend(), agenda.get_backend(), agent_notes.get_backend())
+    mail_store.set_backend(mail_store.MemoryBackend())
+    agenda.set_backend(agenda.MemoryBackend())
+    agent_notes.set_backend(agent_notes.MemoryBackend())
+    yield
+    mail_store.set_backend(old[0])
+    agenda.set_backend(old[1])
+    agent_notes.set_backend(old[2])

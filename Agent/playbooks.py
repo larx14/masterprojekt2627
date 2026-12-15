@@ -80,8 +80,35 @@ def select_playbook(*texts: str | None) -> tuple[dict[str, Any] | None, str]:
     return None, "none"
 
 
+def playbook_of_documents(doctypes: set[str]) -> dict[str, Any] | None:
+    """The playbook whose stages hold most of these document types (a process
+    that already has documents keeps its playbook), None if none or a tie."""
+    scored = []
+    for playbook in load_playbooks():
+        stage_docs = {s.get("document") for s in playbook_stages(playbook)}
+        hits = len(doctypes & stage_docs)
+        if hits:
+            scored.append((hits, playbook))
+    scored.sort(key=lambda item: -item[0])
+    if scored and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return scored[0][1]
+    return None
+
+
 def select_for_run(state: dict[str, Any]) -> tuple[str | None, str]:
-    """(playbook_id, how) for a new run: process, message and chat history."""
+    """(playbook_id, how) for a new run: the documents the process already
+    has (e.g. a payment e-mail in a selling process stays selling), else
+    keywords of process, message and chat history."""
+
+    if state.get("process_id"):
+        try:
+            from services import process_documents
+            doctypes = set(process_documents.documents_of(state["process_id"]))
+        except Exception:                          # no database: keywords only
+            doctypes = set()
+        playbook = playbook_of_documents(doctypes) if doctypes else None
+        if playbook:
+            return playbook["id"], f"documents of the process ({', '.join(sorted(doctypes))})"
 
     ctx = state.get("process_context") or {}
     history = " ".join(m.get("content") or "" for m in state.get("chat_history") or [])

@@ -16,6 +16,7 @@ from langchain_core.output_parsers import PydanticOutputParser
 
 from Agent.models import PreparedAction
 from Agent.state import PlanningState
+from config import clock
 from config.llm_connection import get_chat_model, get_deepseek, structured_method
 
 from Agent.context import format_documents, format_facts
@@ -61,7 +62,8 @@ DOCUMENTS OF THIS PROCESS:
 RESULTS OF PREVIOUS STEPS:
 {step_results}
 
-TODAY:
+TODAY (current local date and time of the company; dates and times in
+arguments are local time, e.g. "in 2 minutes" = this time + 2 minutes):
 {today}
 
 RULES:
@@ -427,7 +429,7 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         choices=_dump(choices) if choices else "None",
         documents=format_documents(state),
         step_results=_dump(state.get("step_results") or {}),
-        today=datetime.now(timezone.utc).date().isoformat(),
+        today=clock.now_text(),
         schema=parser.get_format_instructions(),
     )
 

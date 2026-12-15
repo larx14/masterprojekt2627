@@ -41,7 +41,37 @@ AVAILABLE_DOCTYPES: dict[str, list[str]] = {
     "disabled",
 ],
 
+# --- Selling (Order-to-Cash) ---
+"Customer Group": ["name", "parent_customer_group", "is_group"],
+"Territory": ["name", "parent_territory", "is_group"],
+"Price List": ["name", "selling", "buying", "currency", "enabled"],
+"Item Price": ["name", "item_code", "price_list", "price_list_rate", "customer", "supplier", "selling", "buying"],
+"Quotation": ["name", "party_name", "quotation_to", "transaction_date", "valid_till", "grand_total", "status", "docstatus"],
+"Delivery Note": ["name", "customer", "posting_date", "status", "per_billed", "grand_total", "docstatus"],
+"Sales Invoice": ["name", "customer", "posting_date", "due_date", "grand_total", "outstanding_amount", "status", "docstatus"],
+
+# --- Production ---
+"Stock Entry": ["name", "stock_entry_type", "purpose", "work_order", "posting_date", "docstatus"],
+"Item Group": ["name", "parent_item_group", "is_group"],
+
 }
+
+# More fields for documents that already have an entry above (selling and
+# production need dates and progress). Merged into AVAILABLE_DOCTYPES below.
+_EXTRA_FIELDS = {
+    "Sales Order": ["docstatus", "per_delivered", "per_billed", "company"],
+    "Purchase Order": ["schedule_date", "per_received", "per_billed"],
+    "Customer": ["customer_group", "email_id"],
+    "Item": ["is_stock_item", "valuation_rate", "default_bom", "shelf_life_in_days", "is_sales_item",
+             "is_purchase_item", "standard_rate"],
+    "Work Order": ["bom_no", "planned_start_date", "expected_delivery_date", "sales_order", "docstatus",
+                   "fg_warehouse", "wip_warehouse"],
+    "BOM": ["docstatus", "company"],
+    "Purchase Invoice": ["due_date"],
+}
+for _doctype, _fields in _EXTRA_FIELDS.items():
+    AVAILABLE_DOCTYPES[_doctype] = AVAILABLE_DOCTYPES[_doctype] + [
+        f for f in _fields if f not in AVAILABLE_DOCTYPES[_doctype]]
 
 WRITE_DOCTYPES = {
     "Material Request",
@@ -50,7 +80,22 @@ WRITE_DOCTYPES = {
     "Purchase Invoice",
     "Payment Entry",
     "Supplier",
+    # Selling (playbooks/order_to_cash.yaml)
+    "Customer",
+    "Quotation",
+    "Sales Order",
+    "Delivery Note",
+    "Sales Invoice",
+    # Production (playbooks/production.yaml); BOMs (recipes) stay master
+    # data of the employees and are only read
+    "Work Order",
+    "Stock Entry",
 }
+
+# Which process a document belongs to (rules and risk per process).
+BUYING_DOCTYPES = {"Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice", "Supplier"}
+SELLING_DOCTYPES = {"Customer", "Quotation", "Sales Order", "Delivery Note", "Sales Invoice"}
+PRODUCTION_DOCTYPES = {"Work Order", "Stock Entry"}
 
 
 # Pflichtfelder pro DocType für erp_create.
@@ -75,6 +120,36 @@ REQUIRED_FIELDS: dict[str, str] = {
     "Purchase Invoice": "supplier, company, posting_date, items[item_code, qty, rate]",
     "Payment Entry": "payment_type, party_type, party, company, posting_date, paid_amount",
     "Supplier": "supplier_name, supplier_group",
+    "Customer": (
+        "customer_name, customer_type (Company or Individual), customer_group (an existing "
+        "group that is not a group node, see erp_search Customer Group is_group 0), "
+        "territory (same: not a group node). Optional: email_id."
+    ),
+    "Quotation": (
+        "quotation_to (Customer), party_name (the customer), company, transaction_date, "
+        "valid_till, items[item_code, qty, rate]."
+    ),
+    "Sales Order": (
+        "customer, company, transaction_date, delivery_date, items[item_code, qty, rate, "
+        "delivery_date, warehouse]. From a Quotation: create it with erp_map."
+    ),
+    "Delivery Note": (
+        "Always create it from the submitted Sales Order with erp_map "
+        "(customer, company, posting_date, items[item_code, qty, rate, warehouse, against_sales_order, so_detail])."
+    ),
+    "Sales Invoice": (
+        "Create it from the submitted Delivery Note (or Sales Order) with erp_map "
+        "(customer, company, posting_date, due_date, items[item_code, qty, rate])."
+    ),
+    "Work Order": (
+        "production_item, qty, company, wip_warehouse, fg_warehouse, planned_start_date "
+        "(YYYY-MM-DD HH:MM:SS). Optional: sales_order. bom_no: leave it out, the tool takes "
+        "the default BOM of the item (never ask for it). Raw materials come from the BOM."
+    ),
+    "Stock Entry": (
+        "Create it from the submitted Work Order with erp_map (mapping_args purpose "
+        "'Material Transfer for Manufacture' or 'Manufacture' and qty)."
+    ),
 }
 
 
@@ -230,7 +305,7 @@ MAPPING_METHODS: dict[tuple[str, str], str] = {
         "Purchase Invoice",
     ): (
         "erpnext.buying.doctype.purchase_order."
-         "purchase_receipt.make_purchase_invoice"
+        "purchase_order.make_purchase_invoice"
     ),
 
     (
@@ -254,6 +329,34 @@ def render_mapping_overview() -> str:
         lines.append(f"- {source} -> {target}")
 
     return "\n".join(lines)
+
+# Selling and production (playbooks/order_to_cash.yaml, production.yaml)
+MAPPING_METHODS.update({
+    ("Quotation", "Sales Order"):
+        "erpnext.selling.doctype.quotation.quotation.make_sales_order",
+    ("Sales Order", "Delivery Note"):
+        "erpnext.selling.doctype.sales_order.sales_order.make_delivery_note",
+    ("Sales Order", "Sales Invoice"):
+        "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice",
+    ("Delivery Note", "Sales Invoice"):
+        "erpnext.stock.doctype.delivery_note.delivery_note.make_sales_invoice",
+})
+
+# Mappings that are no "make_mapped_doc" methods (own call in erp_map.py)
+SPECIAL_MAPPINGS = {
+    ("Purchase Invoice", "Payment Entry"): "payment",
+    ("Sales Invoice", "Payment Entry"): "payment",
+    ("Work Order", "Stock Entry"): "work_order_stock_entry",
+}
+
+
+def render_mapping_overview() -> str:
+    """The available document transformations (including the special ones)."""
+    lines = ["Available document mappings:"]
+    for source, target in list(MAPPING_METHODS) + list(SPECIAL_MAPPINGS):
+        lines.append(f"- {source} -> {target}")
+    return "\n".join(lines)
+
 
 # Only approved create fields are forwarded from mapped ERPNext documents.
 
@@ -308,6 +411,48 @@ MAPPED_DOCUMENT_PROFILES = {
     "Payment Entry":{
         "source_doctype": "Purchase Invoice",
         },
+
+    # Selling: fields copied from the ERPNext draft (Agent/draft_completion.py)
+    "Sales Order": {
+        "source_doctype": "Quotation",
+        "source_reference": "prevdoc_docname",
+        "source_item_reference": "quotation_item",
+        "already_used_field": "ordered_qty",
+        "header_fields": ("customer", "company", "currency", "selling_price_list", "delivery_date"),
+        "item_fields": ("item_code", "qty", "rate", "uom", "delivery_date", "warehouse",
+                        "prevdoc_docname", "quotation_item"),
+        "required_header_fields": ("customer", "company"),
+        "required_item_fields": ("item_code", "qty", "rate"),
+    },
+    "Delivery Note": {
+        "source_doctype": "Sales Order",
+        "source_reference": "against_sales_order",
+        "source_item_reference": "so_detail",
+        "already_used_field": "delivered_qty",
+        "header_fields": ("customer", "company", "currency", "selling_price_list"),
+        "item_fields": ("item_code", "qty", "rate", "uom", "warehouse", "against_sales_order", "so_detail"),
+        "required_header_fields": ("customer", "company"),
+        "required_item_fields": ("item_code", "qty", "rate", "warehouse", "against_sales_order", "so_detail"),
+    },
+    "Sales Invoice": {
+        "source_doctype": "Delivery Note",
+        "source_reference": "delivery_note",
+        "source_item_reference": "dn_detail",
+        "already_used_field": "billed_amt",
+        "header_fields": ("customer", "company", "currency", "debit_to", "due_date", "selling_price_list"),
+        "item_fields": ("item_code", "qty", "rate", "uom", "income_account", "cost_center",
+                        "delivery_note", "dn_detail", "sales_order", "so_detail"),
+        "required_header_fields": ("customer", "company"),
+        "required_item_fields": ("item_code", "qty", "rate"),
+    },
+    # Production
+    "Stock Entry": {
+        "source_doctype": "Work Order",
+        "header_fields": ("stock_entry_type", "purpose", "company", "work_order", "fg_completed_qty",
+                          "from_bom", "bom_no", "use_multi_level_bom", "from_warehouse", "to_warehouse"),
+        "item_fields": ("item_code", "qty", "transfer_qty", "uom", "stock_uom", "conversion_factor",
+                        "s_warehouse", "t_warehouse", "is_finished_item", "basic_rate"),
+    },
         
 
 }

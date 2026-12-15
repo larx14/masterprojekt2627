@@ -107,14 +107,16 @@ PROCESS_TABLES = (
     "public.decision_log",
     "public.process_documents",
     "public.inbound_invoices",
+    "public.mail_messages",
+    "public.agenda",
 )
 
 
 def delete_process_data(process_id: str) -> dict[str, int]:
     """
     Deletes a process and all its data in one transaction:
-    chat messages, decision log, document registry, invoice e-mails and
-    the process itself. Returns the number of deleted rows per table.
+    chat messages, decision log, document registry, invoice e-mails,
+    e-mails, follow-ups and the process itself (notes stay, unlinked). Returns the number of deleted rows per table.
     The agent state in the checkpointer is deleted separately
     (ProcessService.delete_process). ERPNext documents stay untouched.
     """
@@ -131,6 +133,13 @@ def delete_process_data(process_id: str) -> dict[str, int]:
                         continue
                     cursor.execute(f"DELETE FROM {table} WHERE process_id = %s", (process_id,))
                     deleted[table] = cursor.rowcount
+
+                # Notes are the agent's memory across processes: they stay,
+                # only the link to the deleted process is removed.
+                cursor.execute("SELECT to_regclass(%s) IS NOT NULL AS exists", ("public.agent_notes",))
+                if cursor.fetchone()["exists"]:
+                    cursor.execute("UPDATE public.agent_notes SET process_id = NULL WHERE process_id = %s",
+                                   (process_id,))
 
                 cursor.execute("DELETE FROM public.process_list WHERE id = %s", (process_id,))
                 deleted["public.process_list"] = cursor.rowcount

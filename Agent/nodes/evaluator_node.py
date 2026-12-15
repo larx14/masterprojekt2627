@@ -30,7 +30,7 @@ def _register_document(state: dict[str, Any], risk: str | None) -> None:
     expected = state.get("expected_state") or {}
     doctype = expected.get("doctype")
     name = (expected.get("identity") or {}).get("name")
-    if risk == "read" or not (state.get("process_id") and doctype and name):
+    if risk == "read" or expected.get("remember") is False or not (state.get("process_id") and doctype and name):
         return
     try:
         from services import process_documents
@@ -55,7 +55,7 @@ def remember_document(
     doctype = expected.get("doctype")
     name = (expected.get("identity") or {}).get("name")
 
-    if risk != "read" and doctype and name:
+    if risk != "read" and expected.get("remember") is not False and doctype and name:
         documents[doctype] = {
             "name": name,
             "docstatus": (expected.get("expected_fields") or {}).get("docstatus"),
@@ -291,8 +291,10 @@ def evaluator(state: PlanningState) -> dict:
             "status": "evaluation_failed",
         }
 
-    # Read operations do not require expected-state verification.
-    if risk == "read":
+    # Read operations do not require expected-state verification, nor do
+    # tools that check their own result and create no ERPNext document
+    # (e.g. mail_send: the SMTP server accepted the e-mail).
+    if risk == "read" or tool_spec.get("verified_by_tool"):
         comparison = {
             "result": "verified",
             "reason": "Read operation completed successfully.",

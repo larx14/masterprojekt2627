@@ -503,6 +503,14 @@ class DashboardService:
                         "WHERE process_id = %s ORDER BY received_at", (process_id,),
                         table="public.inbound_invoices")]
 
+        # E-mails of the process: incoming, drafts and sent ones (sql/006)
+        mails = [{"id": str(i), "direction": d, "at": _iso(at), "sender": s, "recipient": r,
+                  "subject": subj, "body": body, "status": st}
+                 for i, d, at, s, r, subj, body, st in _rows(
+                     "SELECT id, direction, received_at, sender, recipient, subject, body, status "
+                     "FROM public.mail_messages WHERE process_id = %s AND status <> 'ignored' "
+                     "ORDER BY received_at", (process_id,), table="public.mail_messages")]
+
         messages = (_rows("SELECT count(*) FROM public.chat_messages WHERE process_id = %s",
                           (process_id,)) or [(0,)])[0][0]
 
@@ -526,5 +534,6 @@ class DashboardService:
             "decisions": decisions,
             "documents": documents,
             "invoices": invoices,
+            "mails": mails,
             "log": log,
         }

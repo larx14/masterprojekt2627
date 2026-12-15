@@ -36,15 +36,16 @@ von Hand gestartet (z. B. `python -m Tests.manual.live_llm_connection`).
 | `Agent/tools/` | ERPNext-Tools und Tool-Registry |
 | `Governance/` | Konfidenz, Risiko, harte Regeln, Policy, Decision Log, Kalibrierung |
 | `playbooks/` | Prozess-Playbooks (YAML), z. B. Purchase-to-Pay |
-| `Mail/` | Rechnungen per E-Mail: Postfach-Abruf, PDF-Parser, Zuordnung zum Prozess |
+| `Mail/` | Postfach-Abruf; Rechnungen (PDF-Parser, Zuordnung) und Mail-Router für alle anderen Lieferanten-Mails |
+| `autonomy/` | Wiedervorlagen (Agenda) |
 | `config/` | .env, DB- und LLM-Verbindung |
-| `sql/` | Migrationen für `public.decision_log` |
+| `sql/` | Migrationen (Decision Log, Rechnungen, Mails/Agenda/Notizen) |
 | `Tests/` | Offline-Tests; `Tests/manual/` Live- und Handtests |
 
 ## Ablauf eines Chats
 
 ```
-planner -> plan_validator -> condition_evaluator -> event_wait -> action_preparer
+investigator -> planner -> plan_validator -> condition_evaluator -> event_wait -> action_preparer
         -> governance_gate -> executor -> evaluator -> (nächster Schritt | replanner)
         -> finalizer -> responder
 ```
@@ -55,6 +56,65 @@ Pausen (Checkpointer, `thread_id = process_id`):
 - **event_wait**: Warten auf Wareneingang bzw. Rechnung (Prozess)
 
 Die nächste Chatnachricht setzt den pausierten Lauf fort.
+
+## Lage prüfen, Werkzeuge, Mail-Router
+
+**Investigator** (`Agent/nodes/investigator_node.py`): Vor jedem Plan prüft der Agent
+die Lage mit reinen Lese-Werkzeugen (ERPNext, Mails, Notizen, Wiedervorlagen), in
+einer Schleife mit max. `INVESTIGATOR_MAX_STEPS` Abfragen. Ergebnis ist das
+Lagebild `situation`, das Planner und Replanner sehen. Ausschalten: `INVESTIGATOR=off`.
+
+**Abweichung vom Playbook**: Der Plan sagt `playbook_fit` (standard | deviation | none),
+eigene Schritte haben `off_playbook: true`. Solche Schritte brauchen eine Freigabe
+(harte Regel `off_playbook`, abschaltbar mit `rules.escalate_off_playbook` in
+`Governance/config.yaml`). Beides steht im Decision Log (`sql/007`).
+
+**Neue Werkzeuge** (`Agent/tools/`):
+
+| Werkzeug | Was | Risiko |
+|---|---|---|
+| `mail_search`, `mail_read` | Mails suchen und lesen | read |
+| `mail_draft` | Mail-Entwurf an Lieferanten (erscheint komplett im Chat und im Dashboard) | intern |
+| `mail_send` | Entwurf per SMTP senden – **immer mit Freigabe** (Regel `outgoing_mail`), nur an `MAIL_ALLOWED_RECIPIENTS` | submit |
+| `followup_create`, `followup_cancel`, `followup_list` | Wiedervorlagen | intern / read |
+| `note_write`, `note_read` | Notizen (Gedächtnis über Prozesse hinweg) | intern / read |
+| `erp_update_order` | Menge/Preis einer Bestellposition ändern (auch gebuchte Bestellung) | submit |
+
+„Intern“ = ändert nur Daten des Agenten, nie ERPNext; läuft ohne Governance Gate.
+
+**Mail-Router** (`Mail/router.py`): Jede Mail ohne Rechnungs-PDF geht an ihren Prozess
+(Belegnummer im Text, Antwort auf frühere Mail, gleiches Gespräch) oder startet einen
+neuen Prozess „E-Mail: <Betreff>“ (`MAIL_NEW_PROCESS_LEVEL`, Standard L2). Nur Absender
+aus `MAIL_ALLOWED_SENDERS` (Standard: `INVOICE_ALLOWED_SENDERS`).
+
+**Wiedervorlagen** (`autonomy/agenda.py`): `POST /agenda/run-due` gibt fällige
+Wiedervorlagen an ihren Prozess (später automatisch durch den Scheduler).
+`GET /agenda` zeigt alle offenen.
+
+## Verkaufen und Produzieren
+
+Neben Purchase-to-Pay gibt es zwei weitere Playbooks (`playbooks/`):
+
+- `order_to_cash.yaml`: Anfrage → (Quotation) → Sales Order → Delivery Note → Sales Invoice → Payment Entry (Zahlungseingang)
+- `production.yaml`: Produktions-Check → Work Order → Stock Entry (Material an Produktion) → Stock Entry (Fertigware)
+
+Neue Werkzeuge (nur lesen):
+
+- `erp_production_check(item, qty)`: Rezept (Standard-BOM), Bedarf je Rohstoff, Bestand, Fehlmengen, maximal produzierbare Menge
+- `erp_situation_report(sections)`: Lagebericht in einem Aufruf – Lager (unter Sicherheitsbestand), offene/überfällige Bestellungen, offene/verspätete Kundenaufträge, offene Arbeitsaufträge, offene/überfällige Forderungen und Verbindlichkeiten, Bank-/Kassenstand, offene Wiedervorlagen und Mails. Fällt ein Bereich aus, kommen die anderen trotzdem (`errors`).
+
+`erp_create`/`erp_submit` können zusätzlich Customer, Quotation, Sales Order, Delivery Note, Sales Invoice, Work Order und Stock Entry. `erp_map` kann zusätzlich Quotation→Sales Order, Sales Order→Delivery Note/Sales Invoice, Delivery Note→Sales Invoice, Sales Invoice→Payment Entry und Work Order→Stock Entry (`mapping_args`: `purpose`, `qty`).
+
+Harte Regeln für den Verkauf (`Governance/config.yaml`): `escalate_new_customer` (Kunde ohne gebuchten Sales Order) und `block_below_cost` (Verkaufspreis unter `valuation_rate`). Die Preisabweichungs-Regel gilt nur noch für Einkaufsbelege. Eingehende Zahlungen (Payment Entry) sind wie ausgehende Risikoklasse `payment`.
+
+Lager: Fertigware `Finished Goods Bakehouse - MP`, Produktion `Bakehouse WIP - MP`, Rohstoffe `Raw Materials Store - MP`. Stammdaten für Verkauf und Produktion prüfen (nur lesen): `python Tests/manual/check_selling_setup.py`.
+
+## Ändern, stornieren, löschen
+
+- `erp_update`: Entwürfe ändern (Felder und Positionen; `qty: 0` entfernt eine Position). Die Governance prüft das Dokument mit den neuen Werten.
+- `erp_update_order` / `erp_update_sales_order`: Menge/Preis einer Position einer Einkaufs- bzw. Kundenbestellung, auch nach dem Buchen.
+- `erp_cancel`: gebuchten Beleg stornieren (docstatus 2). Harte Regel `cancel_document` (`approve_cancel`): immer Freigabe durch einen Menschen. Hängen gebuchte Folgebelege dran, zuerst diese stornieren.
+- `erp_delete`: nur Entwürfe löschen. Gebuchte Belege werden nie gelöscht.
 
 ## Wartepunkte
 

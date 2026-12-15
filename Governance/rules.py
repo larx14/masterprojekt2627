@@ -66,6 +66,74 @@ def action_supplier(args: dict[str, Any] | None) -> str | None:
     return None
 
 
+# Selling documents: the supplier price rule does not apply to them, the
+# customer rules do (rule_new_customer, rule_below_cost).
+SELLING_DOCTYPES = frozenset({"Quotation", "Sales Order", "Delivery Note", "Sales Invoice"})
+NOT_BUYING_DOCTYPES = SELLING_DOCTYPES | {"Work Order", "Stock Entry", "Customer"}
+
+
+def action_customer(args):
+    """Customer of an action: customer field, party of a Payment Entry from a
+    customer, or party_name of a Quotation."""
+    args = args or {}
+    if args.get("customer"):
+        return args["customer"]
+    if args.get("party_type") == "Customer" and args.get("party"):
+        return args["party"]
+    if args.get("quotation_to") == "Customer" and args.get("party_name"):
+        return args["party_name"]
+    return None
+
+
+def rule_new_customer(action, risk, facts, cfg):
+    """First business with a customer (no submitted sales order yet): a human
+    checks who it is (credit, delivery, terms)."""
+    if not cfg.get("escalate_new_customer"):
+        return None
+    args = action.get("args", {})
+    if args.get("doctype") not in SELLING_DOCTYPES:
+        return None
+    customer = action_customer(args)
+    known = facts.get("known_customers")
+    if customer is None or not isinstance(known, list):
+        return None
+    return "new_customer" if customer not in known else None
+
+
+def _below_cost(action, facts, cfg) -> list[tuple[str, float, float]]:
+    """(item_code, rate, cost) for every sold item below its cost (valuation rate)."""
+    if not cfg.get("block_below_cost"):
+        return []
+    args = action.get("args", {})
+    costs = facts.get("item_costs")
+    if args.get("doctype") not in SELLING_DOCTYPES or not isinstance(costs, dict):
+        return []
+    found = []
+    for item in args.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        cost, rate = costs.get(item.get("item_code")), item.get("rate")
+        if not isinstance(cost, (int, float)) or not isinstance(rate, (int, float)) or cost <= 0:
+            continue
+        factor = item.get("conversion_factor")
+        if isinstance(factor, (int, float)) and not isinstance(factor, bool) and factor > 0:
+            rate = rate / factor
+        if rate < cost:
+            found.append((item.get("item_code"), rate, cost))
+    return found
+
+
+def rule_below_cost(action, risk, facts, cfg):
+    return "below_cost" if _below_cost(action, facts, cfg) else None
+
+
+def rule_cancel_document(action, risk, facts, cfg):
+    """Cancelling a submitted document reverses stock and accounting: always a human."""
+    if action.get("tool") == "erp_cancel" and cfg.get("approve_cancel", True):
+        return "cancel_document"
+    return None
+
+
 def rule_new_supplier(action, risk, facts, cfg):
     if not cfg.get("escalate_new_supplier"):
         return None
@@ -101,6 +169,10 @@ def _price_deviations(action, facts, cfg) -> list[tuple[str, float, float, float
     max_dev = cfg.get("max_price_deviation")
     last_prices = facts.get("last_prices")
     items = action.get("args", {}).get("items")
+
+    # Purchase prices only: a sales price is not compared with a supplier price
+    if action.get("args", {}).get("doctype") in NOT_BUYING_DOCTYPES:
+        return []
 
     if max_dev is None or not isinstance(last_prices, dict) or not isinstance(items, list):
         return []
@@ -206,11 +278,22 @@ def rule_invoice_mismatch(action, risk, facts, cfg):
     return "invoice_mismatch" if invoice_differences(action, facts, cfg) else None
 
 
+def rule_outgoing_mail(action, risk, facts, cfg):
+    """An e-mail leaves the company: a human always reads and approves it."""
+    if action.get("tool") == "mail_send" and cfg.get("approve_outgoing_mail", True):
+        return "outgoing_mail"
+    return None
+
+
 RULES: list[Rule] = [
     rule_new_supplier,
     rule_amount_limit,
     rule_price_deviation,
     rule_invoice_mismatch,
+    rule_outgoing_mail,
+    rule_new_customer,
+    rule_below_cost,
+    rule_cancel_document,
 ]
 
 
@@ -274,6 +357,33 @@ def describe_hits(
             for code, rate, last, deviation in _price_deviations(action, facts, cfg):
                 details.append(f"{code}: price {format_eur(rate)} instead of {format_eur(last)} {usual} "
                                f"({deviation:+.0%}, allowed is ±{cfg['max_price_deviation']:.0%}).")
+
+        elif hit == "new_customer":
+            customer = action_customer(action.get("args", {}))
+            details.append(f"Customer {customer} is a new customer "
+                           f"(no submitted sales order yet).")
+
+        elif hit == "below_cost":
+            for code, rate, cost in _below_cost(action, facts, cfg):
+                details.append(f"{code}: sales price {format_eur(rate)} is below the cost "
+                               f"of {format_eur(cost)} (valuation rate).")
+
+        elif hit == "outgoing_mail":
+            draft = facts.get("mail_draft") or {}
+            body = " ".join((draft.get("body") or "").split())
+            body = body if len(body) <= 700 else body[:700] + " …"
+            details.append(f"E-mail to {draft.get('recipient') or '?'}, subject "
+                           f"\"{draft.get('subject') or ''}\": {body} "
+                           f"Approve sends it now; cancel keeps it as a draft.")
+
+        elif hit == "cancel_document":
+            args = action.get("args", {})
+            details.append(f"Cancel {args.get('doctype')} {args.get('name')}: stock and accounting "
+                           f"entries are reversed. Reason: {args.get('reason') or '-'}")
+
+        elif hit == "off_playbook":
+            details.append("This step is not part of the process playbook: the agent's own "
+                           "solution for an exception, so a human approves it.")
 
         elif hit == "invoice_mismatch":
             invoice = facts.get("invoice") or {}

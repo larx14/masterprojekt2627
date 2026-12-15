@@ -277,3 +277,39 @@ def test_same_plan_on_every_level(graph):
     assert payload["type"] == "escalate" and payload["autonomy_level"] == "L1"
     assert len(g.get_state(config).values["plan"]) == 4
     assert tool.calls == []
+
+
+def test_cancel_and_delete_never_wait_and_are_not_announced_as_created():
+    from Agent.waiting import new_documents, stage_to_wait_for
+    playbook = {"stages": [{"id": "sales_order", "document": "Sales Order",
+                            "waits_for": {"event": "customer_confirmed"}},
+                           {"id": "delivery", "document": "Delivery Note"}]}
+    tools = [{"name": "erp_delete", "risk": "draft"}, {"name": "erp_cancel", "risk": "submit"},
+             {"name": "erp_create", "risk": "draft"}]
+    state = {
+        "available_tools": tools,
+        "plan": [{"id": "s1", "tool": "erp_delete", "description": "Delete the Delivery Note draft"},
+                 {"id": "s2", "tool": "erp_cancel", "description": "Cancel the Sales Order SAL-ORD-1"},
+                 {"id": "s3", "tool": "erp_create", "description": "Create the Sales Order"}],
+        "step_results": {"s1": {"status": "completed",
+                                "result": {"deleted": True, "doctype": "Delivery Note", "name": "MAT-DN-1"}}},
+    }
+    assert stage_to_wait_for(state, state["plan"][1], playbook) is None        # cancel: no wait
+    assert new_documents(state) == []                                          # delete is not "created"
+    state["step_results"]["s0"] = {"status": "completed", "result": {"doctype": "Delivery Note", "name": "X"}}
+    state["plan"].insert(0, {"id": "s0", "tool": "erp_create", "description": "Create the Delivery Note"})
+    assert stage_to_wait_for(state, state["plan"][3], playbook)["id"] == "sales_order"   # create still waits
+
+
+def test_every_wait_button_of_every_playbook_confirms():
+    """The text a wait button sends must always continue the process."""
+    from Agent.playbooks import load_playbooks, playbook_stages
+    checked = 0
+    for playbook in load_playbooks():
+        for stage in playbook_stages(playbook):
+            reply = (stage.get("waits_for") or {}).get("reply")
+            for text in (reply.values() if isinstance(reply, dict) else [reply] if reply else []):
+                assert parse_wait_answer(text, stage) == "confirmed", (playbook["id"], text)
+                assert parse_wait_answer(text) == "confirmed", (playbook["id"], text)   # also without stage
+                checked += 1
+    assert checked >= 10

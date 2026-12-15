@@ -5,8 +5,8 @@ Tool registry: all executable ERPNext tools of the agent.
     registry.get_specs()       # specifications for Planner / Preparer / Gate
     registry.get_executors()   # {name: adapter with invoke(args)} for the Executor
 
-Every tool group (read, create, submit, map, buying) has the same
-contract: run_x_tool(name, args) -> {"status", "result", "errors"}.
+Every tool group (read, create, submit, map, buying, mail, agenda,
+notes, order) has the same contract: run_x_tool(name, args) -> {"status", "result", "errors"}.
 The adapter turns a failed call into an exception, which the Executor
 records as a failed step.
 
@@ -20,6 +20,12 @@ from Agent.tools.erp_create import get_create_tool_specs, run_create_tool
 from Agent.tools.erp_map import get_map_tool_specs, run_map_tool
 from Agent.tools.erp_submit import get_submit_tool_specs, run_submit_tool
 from Agent.tools.read_tools import get_read_tool_specs, run_read_tool
+from Agent.tools.mail_tools import get_mail_tool_specs, run_mail_tool
+from Agent.tools.agenda_tools import get_agenda_tool_specs, run_agenda_tool
+from Agent.tools.notes_tools import get_notes_tool_specs, run_notes_tool
+from Agent.tools.order_tools import get_order_tool_specs, run_order_tool
+from Agent.tools.business_tools import get_business_tool_specs, run_business_tool
+from Agent.tools.change_tools import get_change_tool_specs, run_change_tool
 
 
 class ToolAdapter:
@@ -91,4 +97,15 @@ def create_tool_registry() -> ToolRegistry:
     # Read-only helpers for purchasing decisions (item, supplier, price,
     # next invoice number / payment reference), see buying_tools.py
     _register_group(registry, get_buying_tool_specs(), run_buying_tool)
+    # E-mails, follow-ups (Wiedervorlagen), notes: the agent's own data
+    # (risk "read", side_effect "internal" for the writing ones)
+    _register_group(registry, get_mail_tool_specs(), run_mail_tool)
+    _register_group(registry, get_agenda_tool_specs(), run_agenda_tool)
+    _register_group(registry, get_notes_tool_specs(), run_notes_tool)
+    # Change an existing Purchase Order (risk "submit")
+    _register_group(registry, get_order_tool_specs(), run_order_tool)
+    # Overview: production check (recipe, shortages) and situation report
+    _register_group(registry, get_business_tool_specs(), run_business_tool)
+    # Change / cancel / delete documents
+    _register_group(registry, get_change_tool_specs(), run_change_tool)
     return registry

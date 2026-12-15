@@ -1,3 +1,4 @@
+from config.clock import iso_utc
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
@@ -57,7 +58,7 @@ def get_chat_messages(process_id: str):
                 "id": row[0],
                 "role": row[1],
                 "content": row[2],
-                "created_at": str(row[3]) if row[3] else None,
+                "created_at": iso_utc(row[3]),        # with zone (column holds UTC)
             }
             for row in rows
         ]

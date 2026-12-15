@@ -63,6 +63,9 @@ class FakeDb:
             return [(7,)]
         if "FROM public.chat_messages" in q:
             return [(P1, NOW.replace(tzinfo=None), "assistant", "Ich warte auf die Rechnung.")]
+        if "FROM public.mail_messages WHERE process_id" in q:
+            return [(3, "in", NOW, "info@mill.de", None, "Teillieferung", "Nur 300 kg.", "delivered"),
+                    (4, "out", NOW, "agent", "info@mill.de", "Re: Teillieferung", "Bitte klären.", "draft")]
         if "FROM public.inbound_invoices WHERE process_id" in q:
             return [(NOW, "karl@example.com", "delivered", '{"bill_no": "RE-1"}', None)]
         if "FROM public.inbound_invoices" in q:
@@ -207,3 +210,9 @@ def test_analysis_research_questions():
 def test_overview_contains_analysis():
     data = DashboardService.overview(days=7)
     assert set(data["analysis"]) >= {"metrics", "confidence_hist", "thresholds", "by_level", "by_step"}
+
+
+def test_process_detail_shows_the_mails():
+    mails = DashboardService.process_detail(P1)["mails"]
+    assert [(m["direction"], m["status"]) for m in mails] == [("in", "delivered"), ("out", "draft")]
+    assert mails[1]["recipient"] == "info@mill.de" and mails[1]["body"] == "Bitte klären."

@@ -165,6 +165,10 @@ def test_delete_process_data_deletes_every_table_in_one_transaction(monkeypatch)
         "DELETE FROM public.chat_messages WHERE process_id = %s",
         "DELETE FROM public.decision_log WHERE process_id = %s",
         "DELETE FROM public.process_documents WHERE process_id = %s",
+        "DELETE FROM public.mail_messages WHERE process_id = %s",
+        "DELETE FROM public.agenda WHERE process_id = %s",
         "DELETE FROM public.process_list WHERE id = %s",          # inbound_invoices missing: skipped
     ]
+    # notes stay (the agent's memory), only unlinked from the process
+    assert ("UPDATE public.agent_notes SET process_id = NULL WHERE process_id = %s", ("p-1",)) in statements
     assert result["public.process_list"] == 2

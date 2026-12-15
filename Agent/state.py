@@ -23,8 +23,13 @@ class PlanningState(GovernanceFields, total=False):
     playbook_id: str | None              # process playbook of this run (Agent/playbooks.py)
     # process_id, autonomy_level: see GovernanceFields
 
+    # --- Investigation (Agent/nodes/investigator_node.py) ---
+    situation: dict[str, Any]            # Lagebild: summary, findings, open_questions, is_exception, options
+
     # --- Planning ---
     goal: str
+    playbook_fit: str                    # standard | deviation | none
+    deviation_reason: str
     proposed_steps: list[dict[str, Any]]
     plan: list[dict[str, Any]]
     current_step: int                    # index of the step in progress

@@ -1,0 +1,87 @@
+# Process playbook: Production (Bäcker Peter, company Masterprojekt)
+#
+# Producing finished goods (e.g. Stollen) from raw materials with a
+# recipe (BOM) in ERPNext. Same structure as purchase_to_pay.yaml.
+#
+# Warehouses checked 14.12. Every finished good needs a submitted default
+# BOM (recipe), check with Tests/manual/check_selling_setup.py.
+
+id: production
+name: Production (baking finished goods)
+description: >
+  Producing finished goods from raw materials with the recipe (BOM): check
+  the materials, create the Work Order, move the materials to production
+  and book the finished goods into stock.
+
+triggers:
+  - produce
+  - production
+  - manufactur
+  - bake
+  - work order
+  - recipe
+  - bom
+  - produzier
+  - produktion
+  - herstell
+  - backen
+  - backt
+  - arbeitsauftrag
+  - fertigungsauftrag
+  - rezept
+  - stückliste
+  - fertigware
+
+stages:
+  - id: check
+    goal: Know whether the raw materials are there.
+    how: Run erp_production_check (item, qty). If something is missing, report the shortages and propose a purchase (purchase_to_pay); do not start the Work Order unless the employee wants it anyway.
+  - id: work_order
+    document: Work Order
+    goal: Plan the production.
+    how: Create it (production_item, qty, planned_start_date, wip_warehouse and fg_warehouse from the defaults, sales_order if the production is for a customer order; bom_no is set by the tool), then submit it.
+  - id: material_transfer
+    document: Stock Entry
+    goal: Move the raw materials to production.
+    how: erp_map Work Order -> Stock Entry with mapping_args {"purpose":"Material Transfer for Manufacture","qty":<qty>}, then erp_create the prepared Stock Entry, then erp_submit it.
+  - id: manufacture
+    document: Stock Entry
+    goal: Book the finished goods into stock (raw materials are consumed).
+    how: erp_map Work Order -> Stock Entry with mapping_args {"purpose":"Manufacture","qty":<produced qty>}, then erp_create the prepared Stock Entry, then erp_submit it.
+    waits_for:
+      event: production_finished
+      say:
+        de: Sag mir Bescheid, wenn die Produktion fertig ist (und wie viel produziert wurde, falls es weniger war).
+        en: Let me know when the production is finished (and how much was produced, if it was less).
+      button:
+        de: Produktion fertig
+        en: Production finished
+      reply:
+        de: Die Produktion ist fertig
+        en: The production is finished
+
+rules:
+  - Always start with erp_production_check. Plan the stages up to and including the manufacture.
+  - The two Stock Entries are both Stock Entry documents; plan each as erp_map -> erp_create -> erp_submit with the stage id (material_transfer, manufacture).
+  - Produce only what is needed (open sales orders, safety stock) unless the employee names a quantity.
+  - If raw materials are missing, it is an exception: report it and propose buying them; the purchase itself is a separate purchase_to_pay process.
+
+lookups:
+  - The recipe: erp_production_check gives the BOM, the materials needed and the shortages. A BOM can be read with erp_get BOM.
+  - What has to be produced: erp_situation_report (sections "selling,production,stock").
+
+defaults:
+  company: Masterprojekt
+  wip_warehouse: Bakehouse WIP - MP              # raw materials in production
+  fg_warehouse: Finished Goods Bakehouse - MP    # finished goods
+  source_warehouse: Raw Materials Store - MP
+  dates: today
+
+choices:
+  quantity:
+    when: the employee names no quantity but production is for a sales order
+    rule: the open quantity of the sales order minus the finished goods in stock
+
+ask_employee:
+  - the item and the quantity, if they are not clear
+  - whether to produce although raw materials are missing

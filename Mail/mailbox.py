@@ -1,5 +1,8 @@
 """
-Reads new e-mails with PDF attachments from the mailbox (IMAP: Gmail, GMX, ...).
+Reads new e-mails from the mailbox (IMAP: Gmail, GMX, ...): sender,
+subject, text, PDF attachments and the reference to earlier e-mails
+(In-Reply-To). Invoices go to Mail/invoice_service.py, all other
+supplier e-mails to Mail/router.py.
 
 Gmail: IMAP with an app password (Google account -> Security ->
 2-step verification -> App passwords). Address and password in .env:
@@ -11,7 +14,9 @@ mailbox.
 """
 
 import email
+import html
 import imaplib
+import re
 from datetime import date, timedelta
 from dataclasses import dataclass, field
 from email.header import decode_header, make_header
@@ -26,6 +31,10 @@ class IncomingMail:
     sender: str                      # e-mail address, lower case
     subject: str
     attachments: list[tuple[str, bytes]] = field(default_factory=list)   # (filename, pdf bytes)
+    body: str = ""                   # plain text (HTML is turned into text)
+    in_reply_to: str = ""            # Message-ID this e-mail answers
+    references: list[str] = field(default_factory=list)
+    attachment_names: list[str] = field(default_factory=list)   # all attachments, not only PDFs
 
 
 def configured() -> bool:
@@ -39,20 +48,46 @@ def _text(value) -> str:
         return value or ""
 
 
+def _decoded(part) -> str:
+    payload = part.get_payload(decode=True) or b""
+    return payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+
+
+def html_to_text(value: str) -> str:
+    value = re.sub(r"(?is)<(script|style).*?</\1>", " ", value)
+    value = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>", "\n", value)
+    value = html.unescape(re.sub(r"<[^>]+>", " ", value))
+    return re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", value)).strip()
+
+
 def parse_message(raw: bytes, fallback_id: str = "") -> IncomingMail:
     message = email.message_from_bytes(raw)
-    attachments = []
+    attachments, names, plain, rich = [], [], [], []
     for part in message.walk():
+        if part.is_multipart():
+            continue
         filename = _text(part.get_filename() or "")
+        disposition = (part.get("Content-Disposition") or "").lower()
         is_pdf = part.get_content_type() == "application/pdf" or filename.lower().endswith(".pdf")
-        if is_pdf and part.get_payload(decode=True):
-            attachments.append((filename or "rechnung.pdf", part.get_payload(decode=True)))
+        if filename or "attachment" in disposition:
+            names.append(filename or part.get_content_type())
+            if is_pdf and part.get_payload(decode=True):
+                attachments.append((filename or "rechnung.pdf", part.get_payload(decode=True)))
+        elif part.get_content_type() == "text/plain":
+            plain.append(_decoded(part))
+        elif part.get_content_type() == "text/html":
+            rich.append(html_to_text(_decoded(part)))
 
+    references = (message.get("References") or "").split()
     return IncomingMail(
         message_id=(message.get("Message-ID") or fallback_id).strip(),
         sender=parseaddr(message.get("From") or "")[1].lower(),
         subject=_text(message.get("Subject")),
         attachments=attachments,
+        body="\n".join(plain).strip() or "\n".join(rich).strip(),
+        in_reply_to=(message.get("In-Reply-To") or "").strip(),
+        references=references,
+        attachment_names=names,
     )
 
 

@@ -25,6 +25,7 @@ def sampling_mode(cfg: dict[str, Any]) -> str:
     """config.yaml sampling.mode; the environment variable SAMPLING_MODE wins
     (e.g. for evaluation runs and the test suite)."""
     mode = os.getenv("SAMPLING_MODE") or (cfg.get("sampling") or {}).get("mode") or "single"
+    mode = str(mode).strip().lower()                     # "Ensemble" in config.yaml is fine too
     if mode not in ("single", "ensemble"):
         raise ValueError(f"sampling.mode must be 'single' or 'ensemble', not {mode!r}.")
     return mode
