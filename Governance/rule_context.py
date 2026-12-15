@@ -47,8 +47,8 @@ from Governance.rules import (
 # Fields of a loaded document the rules look at
 HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount", "customer",  "quotation_to", "party_name", 
                  "company", "transaction_date", "schedule_date", "currency", "conversion_rate", "payment_type",  "paid_from", "paid_to", "docstatus", "base_paid_amount",
-                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate",)
-ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", "total_weight",) 
+                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate","delivery_date",)
+ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", "total_weight", "delivery_date", "delivered_qty",) 
 REFERENCE_FIELDS = ("reference_doctype", "reference_name", "allocated_amount",)
 
 
@@ -65,6 +65,8 @@ class Source(Protocol):
     def liquid_funds( self, company: str, as_of: str, ) -> Decimal: ...
     def open_purchase_liabilities( self,  company: str,  as_of: str,) -> dict[str, Decimal]: ...
     def unbilled_purchase_commitments( self,  company: str,  as_of: str,) -> dict[str, Decimal]: ...
+    def open_sales_orders( self, company: str,) -> list[dict[str, Any]]: ...
+    def item_weights(self, item_codes: list[str],) -> dict[str, Decimal]: ...
 
 def _required_decimal(value: Any) -> Decimal:
     """Return a finite Decimal or raise an error."""
@@ -424,6 +426,112 @@ class ERPNextSource:
 
         return commitments
 
+    def open_sales_orders(
+        self,
+        company: str,
+    ) -> list[dict[str, Any]]:
+        """Return submitted sales orders with pending deliveries."""
+
+        client = self._client()
+
+        filters = [
+            ["company", "=", company],
+            ["docstatus", "=", 1],
+            ["status", "not in", ["Closed", "Completed"]],
+            ["per_delivered", "<", 100],
+        ]
+
+        rows = client.get_list(
+            "Sales Order",
+            filters,
+            ["name"],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Sales Order",
+            filters,
+        )
+
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                "Incomplete sales order data."
+            )
+
+        orders = []
+
+        for row in rows:
+
+            order = client.get_doc(
+                "Sales Order",
+                row["name"],
+            )
+
+            if not isinstance(order, dict):
+                raise LookupError(
+                    f"Sales Order {row['name']} not found."
+                )
+
+            orders.append(order)
+
+        return orders
+
+    def item_weights(
+        self,
+        item_codes: list[str],
+    ) -> dict[str, Decimal]:
+        """Return item weights in kilograms per stock unit."""
+
+        if not item_codes:
+            return {}
+
+        client = self._client()
+
+        rows = client.get_list(
+            "Item",
+            [["name", "in", list(item_codes)]],
+            [
+                "name",
+                "weight_per_unit",
+                "weight_uom",
+            ],
+            0,
+        )
+
+        weights = {}
+
+        for row in rows:
+
+            weight = _required_decimal(
+                row.get("weight_per_unit")
+            )
+
+            weight_uom = row.get("weight_uom")
+
+            if weight <= 0:
+                raise ValueError(
+                    f"Invalid weight for item {row['name']}."
+                )
+
+            if weight_uom == "Gram":
+                weight /= Decimal("1000")
+
+            elif weight_uom != "Kg":
+                raise ValueError(
+                    f"Unsupported weight unit: {weight_uom}."
+                )
+
+            weights[row["name"]] = weight
+
+        missing = set(item_codes) - set(weights)
+
+        if missing:
+            raise LookupError(
+                f"Missing item weights: {sorted(missing)}."
+            )
+
+        return weights
+
 
 class StaticSource:
     """
@@ -434,7 +542,7 @@ class StaticSource:
 
     def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None,
                  supplier_rates=None, submitted_sales=None, costs=None, procurement_commitments=None, sales_invoices=None, 
-                 liquid_balances=None, purchase_liabilities=None, unbilled_commitments=None,):
+                 liquid_balances=None, purchase_liabilities=None, unbilled_commitments=None, sales_orders=None, weights=None,):
         self.documents = documents or {}            # {(doctype, name): doc}
         self.orders = submitted_orders              # {supplier: count} or None
         self.rates = last_rates or {}               # {item_code: rate}
@@ -448,6 +556,8 @@ class StaticSource:
         self.liquid_balances = liquid_balances
         self.purchase_liabilities = purchase_liabilities
         self.unbilled_commitments = unbilled_commitments
+        self.sales_orders = sales_orders
+        self.weights = weights
 
 
     def _call(self, name):
@@ -619,6 +729,65 @@ class StaticSource:
             for name, amount
             in self.unbilled_commitments[company].items()
         }
+    def open_sales_orders(
+        self,
+        company: str,
+    ) -> list[dict[str, Any]]:
+        """Return static open sales orders for tests."""
+
+        self._call("open_sales_orders")
+
+        if self.sales_orders is None:
+            raise LookupError(
+                "No static sales orders configured."
+            )
+
+        return [
+            deepcopy(order)
+            for order in self.sales_orders
+            if order.get("company") == company
+            and order.get("docstatus") == 1
+            and order.get("status") not in (
+                "Closed",
+                "Completed",
+            )
+        ]
+
+
+    def item_weights(
+            self,
+            item_codes: list[str],
+        ) -> dict[str, Decimal]:
+            """Return static item weights for tests."""
+
+            self._call("item_weights")
+
+            if self.weights is None:
+                raise LookupError(
+                    "No static item weights configured."
+                )
+
+            result = {}
+
+            for code in item_codes:
+
+                if code not in self.weights:
+                    raise LookupError(
+                        f"Missing weight for item {code}."
+                    )
+
+                weight = _required_decimal(
+                    self.weights[code]
+                )
+
+                if weight <= 0:
+                    raise ValueError(
+                        f"Invalid weight for item {code}."
+                    )
+
+                result[code] = weight
+
+            return result
 
     
 
@@ -1056,7 +1225,194 @@ def load_liquidity_facts(
     )
 
 
+def sales_order_delivery_weights(
+    order: dict[str, Any],
+    item_weights: dict[str, Decimal],
+) -> dict[str, Decimal]:
+    """Calculate outstanding delivery weight per delivery date."""
 
+    result = {}
+
+    items = order.get("items")
+
+    if not isinstance(items, list) or not items:
+        raise ValueError(
+            "Sales Order contains no valid items."
+        )
+
+    for item in items:
+
+        code = item.get("item_code")
+
+        qty = _required_decimal(
+            item.get("qty")
+        )
+
+        delivered_qty = _required_decimal(
+            item.get("delivered_qty", 0)
+        )
+
+        conversion_factor = _required_decimal(
+            item.get("conversion_factor")
+        )
+
+        if (
+            qty < 0
+            or delivered_qty < 0
+            or conversion_factor <= 0
+        ):
+            raise ValueError(
+                f"Invalid quantity data for item {code}."
+            )
+
+        remaining_qty = max(
+            Decimal("0"),
+            qty - delivered_qty,
+        )
+
+        if remaining_qty == 0:
+            continue
+
+        delivery_date = (
+            item.get("delivery_date")
+            or order.get("delivery_date")
+        )
+
+        if not delivery_date:
+            raise ValueError(
+                f"Missing delivery date for item {code}."
+            )
+
+        delivery_date = date.fromisoformat(
+            delivery_date
+        ).isoformat()
+
+        weight_per_unit = item_weights.get(code)
+
+        if (
+            weight_per_unit is None
+            or not weight_per_unit.is_finite()
+            or weight_per_unit <= 0
+        ):
+            raise ValueError(
+                f"Missing or invalid weight for item {code}."
+            )
+
+        stock_qty = (
+            remaining_qty * conversion_factor
+        )
+
+        total_weight = (
+            stock_qty * weight_per_unit
+        )
+
+        result[delivery_date] = (
+            result.get(delivery_date, Decimal("0"))
+            + total_weight
+        )
+
+    return result
+
+def calculate_projected_delivery_weights(
+    existing_orders: list[dict[str, Any]],
+    proposed_order: dict[str, Any],
+    item_weights: dict[str, Decimal],
+    exclude_order: str | None = None,
+) -> dict[str, Decimal]:
+    """Calculate projected delivery weights including a proposed order."""
+
+    result = {}
+
+    orders = [
+        order
+        for order in existing_orders
+        if not exclude_order
+        or order.get("name") != exclude_order
+    ]
+
+    orders.append(proposed_order)
+
+    for order in orders:
+
+        weights = sales_order_delivery_weights(
+            order,
+            item_weights,
+        )
+
+        for delivery_date, weight in weights.items():
+
+            result[delivery_date] = (
+                result.get(
+                    delivery_date,
+                    Decimal("0"),
+                )
+                + weight
+            )
+
+    return result
+
+def load_delivery_capacity_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Load projected outbound delivery weights."""
+
+    args = _flat(action).get("args") or {}
+
+    if args.get("doctype") != "Sales Order":
+        return
+
+    facts.pop(
+        "projected_outbound_delivery_weights_kg",
+        None,
+    )
+
+    company = args.get("company")
+
+    if not company:
+        raise ValueError(
+            "Company is required for delivery checks."
+        )
+
+    existing_orders = source.open_sales_orders(
+        company
+    )
+
+    document_name = (
+        action.get("args") or {}
+    ).get("name")
+
+    existing_orders = [
+        order
+        for order in existing_orders
+        if not document_name
+        or order.get("name") != document_name
+    ]
+
+    item_codes = sorted({
+        item["item_code"]
+        for order in [*existing_orders, args]
+        for item in order.get("items") or []
+        if item.get("item_code")
+    })
+
+    weights = source.item_weights(
+        item_codes
+    )
+
+    projected_weights = (
+        calculate_projected_delivery_weights(
+            existing_orders=existing_orders,
+            proposed_order=args,
+            item_weights=weights,
+        )
+    )
+
+    facts["projected_outbound_delivery_weights_kg"] = (
+        projected_weights
+    )
 
 def load_business_facts(
     action: dict[str, Any],

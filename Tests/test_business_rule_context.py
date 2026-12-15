@@ -13,6 +13,9 @@ from Governance.rule_context import (
      purchase_order_commitment,
     payment_liquidity_effect,
     load_liquidity_facts,
+    sales_order_delivery_weights,
+    calculate_projected_delivery_weights,
+    load_delivery_capacity_facts,
     
 )
 
@@ -20,6 +23,8 @@ from Governance.rules import (
     rule_liquidity_reserve,
     has_blocking_rule_hit,
     _flat,
+    rule_daily_delivery_capacity,
+
 )
 
 @pytest.fixture
@@ -893,3 +898,321 @@ def test_complete_purchase_order_liquidity_check(
 
     if expected_hit:
         assert has_blocking_rule_hit([result])
+
+@pytest.fixture
+def delivery_source():
+
+    return StaticSource(
+        sales_orders=[
+            {
+                "name": "SO-001",
+                "company": "Test Company",
+                "docstatus": 1,
+                "status": "To Deliver and Bill",
+                "delivery_date": "2026-12-18",
+                "items": [
+                    {
+                        "item_code": "FG-001",
+                        "qty": 600,
+                        "delivered_qty": 0,
+                        "conversion_factor": 1,
+                    }
+                ],
+            },
+            {
+                "name": "SO-002",
+                "company": "Test Company",
+                "docstatus": 1,
+                "status": "To Deliver and Bill",
+                "delivery_date": "2026-12-18",
+                "items": [
+                    {
+                        "item_code": "FG-001",
+                        "qty": 400,
+                        "delivered_qty": 0,
+                        "conversion_factor": 1,
+                    }
+                ],
+            },
+        ],
+        weights={
+            "FG-001": Decimal("0.75"),
+            "FG-002": Decimal("0.08"),
+        },
+    )
+
+
+@pytest.fixture
+def delivery_config():
+
+    return {
+        "logistics": {
+            "outbound": {
+                "vehicles": 1,
+                "trips_per_vehicle_per_day": 1,
+                "maximum_daily_delivery_weight_kg": 1000,
+            }
+        }
+    }
+
+
+@pytest.fixture
+def proposed_sales_order():
+
+    return {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Sales Order",
+            "data": {
+                "company": "Test Company",
+                "delivery_date": "2026-12-18",
+                "items": [
+                    {
+                        "item_code": "FG-001",
+                        "qty": 400,
+                        "conversion_factor": 1,
+                    }
+                ],
+            },
+        },
+    }
+
+def test_sales_order_delivery_weights():
+
+    order = {
+        "delivery_date": "2026-12-18",
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 400,
+                "conversion_factor": 1,
+            }
+        ],
+    }
+
+    result = sales_order_delivery_weights(
+        order,
+        {"FG-001": Decimal("0.75")},
+    )
+
+    assert result == {
+        "2026-12-18": Decimal("300")
+    }
+
+
+def test_partially_delivered_sales_order():
+
+    order = {
+        "delivery_date": "2026-12-18",
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 500,
+                "delivered_qty": 100,
+                "conversion_factor": 1,
+            }
+        ],
+    }
+
+    result = sales_order_delivery_weights(
+        order,
+        {"FG-001": Decimal("0.75")},
+    )
+
+    assert result == {
+        "2026-12-18": Decimal("300")
+    }
+
+
+def test_sales_order_conversion_factor():
+
+    order = {
+        "delivery_date": "2026-12-18",
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 10,
+                "conversion_factor": 20,
+            }
+        ],
+    }
+
+    result = sales_order_delivery_weights(
+        order,
+        {"FG-001": Decimal("0.75")},
+    )
+
+    assert result == {
+        "2026-12-18": Decimal("150")
+    }
+
+
+def test_sales_order_multiple_delivery_dates():
+
+    order = {
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 400,
+                "conversion_factor": 1,
+                "delivery_date": "2026-12-18",
+            },
+            {
+                "item_code": "FG-001",
+                "qty": 200,
+                "conversion_factor": 1,
+                "delivery_date": "2026-12-19",
+            },
+        ]
+    }
+
+    result = sales_order_delivery_weights(
+        order,
+        {"FG-001": Decimal("0.75")},
+    )
+
+    assert result == {
+        "2026-12-18": Decimal("300"),
+        "2026-12-19": Decimal("150"),
+    }
+
+
+def test_missing_item_weight():
+
+    order = {
+        "delivery_date": "2026-12-18",
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 400,
+                "conversion_factor": 1,
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError):
+        sales_order_delivery_weights(
+            order,
+            {},
+        )
+
+
+def test_missing_delivery_date():
+
+    order = {
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 400,
+                "conversion_factor": 1,
+            }
+        ]
+    }
+
+    with pytest.raises(ValueError):
+        sales_order_delivery_weights(
+            order,
+            {"FG-001": Decimal("0.75")},
+        )
+
+
+def test_existing_sales_order_not_counted_twice(
+    delivery_source,
+):
+
+    existing_orders = (
+        delivery_source.open_sales_orders(
+            "Test Company"
+        )
+    )
+
+    proposed_order = {
+        "name": "SO-001",
+        "delivery_date": "2026-12-18",
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 800,
+                "conversion_factor": 1,
+            }
+        ],
+    }
+
+    result = calculate_projected_delivery_weights(
+        existing_orders=existing_orders,
+        proposed_order=proposed_order,
+        item_weights={
+            "FG-001": Decimal("0.75"),
+        },
+        exclude_order="SO-001",
+    )
+
+    assert result == {
+        "2026-12-18": Decimal("900")
+    }
+
+
+def test_load_delivery_capacity_facts(
+    delivery_source,
+    delivery_config,
+    proposed_sales_order,
+):
+
+    facts = {}
+
+    load_delivery_capacity_facts(
+        action=proposed_sales_order,
+        facts=facts,
+        source=delivery_source,
+        business_cfg=delivery_config,
+    )
+
+    assert facts[
+        "projected_outbound_delivery_weights_kg"
+    ] == {
+        "2026-12-18": Decimal("1050")
+    }
+
+
+@pytest.mark.parametrize(
+    "quantity, expected_hit",
+    [
+        (200, None),
+        (400, "daily_delivery_capacity_exceeded"),
+        (800, "daily_delivery_capacity_exceeded"),
+    ],
+)
+def test_complete_delivery_capacity_check(
+    delivery_source,
+    delivery_config,
+    proposed_sales_order,
+    quantity,
+    expected_hit,
+):
+
+    proposed_sales_order["args"]["data"][
+        "items"
+    ][0]["qty"] = quantity
+
+    facts = {}
+
+    load_delivery_capacity_facts(
+        action=proposed_sales_order,
+        facts=facts,
+        source=delivery_source,
+        business_cfg=delivery_config,
+    )
+
+    result = rule_daily_delivery_capacity(
+        _flat(proposed_sales_order),
+        "draft",
+        facts,
+        delivery_config,
+    )
+
+    assert result == expected_hit
+
+    if expected_hit:
+        assert has_blocking_rule_hit([result])
+
+
