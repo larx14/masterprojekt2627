@@ -38,3 +38,22 @@ INVOICE_POLL_SECONDS = int(os.getenv("INVOICE_POLL_SECONDS") or 30)
 INVOICE_ALLOWED_SENDERS = [
     s.strip().lower() for s in (os.getenv("INVOICE_ALLOWED_SENDERS") or "").split(",") if s.strip()
 ]
+
+# All other supplier e-mails (Mail/router.py). Comma-separated senders whose
+# e-mails the agent may read; empty: the same as INVOICE_ALLOWED_SENDERS.
+MAIL_ALLOWED_SENDERS = [
+    s.strip().lower() for s in (os.getenv("MAIL_ALLOWED_SENDERS") or "").split(",") if s.strip()
+] or INVOICE_ALLOWED_SENDERS
+# Autonomy level of a process that an e-mail starts (no fitting process found)
+MAIL_NEW_PROCESS_LEVEL = (os.getenv("MAIL_NEW_PROCESS_LEVEL") or "L2").upper()
+# Investigator (Agent/nodes/investigator_node.py): "on" or "off"
+INVESTIGATOR = (os.getenv("INVESTIGATOR") or "on").lower()
+INVESTIGATOR_MAX_STEPS = int(os.getenv("INVESTIGATOR_MAX_STEPS") or 6)
+# Who the agent may SEND e-mails to (tool mail_send, always after approval).
+# Comma-separated; empty: the same as MAIL_ALLOWED_SENDERS (known suppliers).
+# MAIL_ALLOWED_SENDERS=* accepts e-mails from everyone (demo); the agent may
+# then answer the sender of an e-mail of the same process (mail_tools.send),
+# but not write to any other address. MAIL_ALLOWED_RECIPIENTS=* allows all.
+MAIL_ALLOWED_RECIPIENTS = [
+    s.strip().lower() for s in (os.getenv("MAIL_ALLOWED_RECIPIENTS") or "").split(",") if s.strip()
+] or MAIL_ALLOWED_SENDERS

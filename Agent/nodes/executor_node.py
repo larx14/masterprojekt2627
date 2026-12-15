@@ -307,11 +307,15 @@ def executor(
             f"Tool '{tool_name}' does not support invoke()."
         )
 
+    # Tools that work on "this process" (e-mail drafts, follow-ups, notes)
+    # get the process id from the state, never from the LLM.
+    call_args = deepcopy(action["args"])
+    if specification.get("context") == "process":
+        call_args["process_id"] = state.get("process_id")
+
     # Execute exactly one tool invocation.
     try:
-        raw_result = tool.invoke(
-            deepcopy(action["args"])
-        )
+        raw_result = tool.invoke(call_args)
 
         normalized_result = _normalize_result(
             raw_result,
@@ -382,6 +386,40 @@ def build_expected_state(
     Build the expected ERPNext state for a successful
     write operation.
     """
+
+    if tool_name == "erp_update_order":
+        # The tool itself re-reads the order and checks the new quantity;
+        # the evaluator checks that the order still exists unchanged in status.
+        return {
+            "doctype": "Purchase Order",
+            "identity": {"name": result["name"]},
+            "expected_exists": True,
+            "expected_fields": {"docstatus": result["docstatus"]},
+            # A changed order still belongs to the process that created it
+            # (no new entry in documents / process_documents).
+            "remember": False,
+        }
+
+    if tool_name == "erp_update_sales_order":
+        return {
+            "doctype": "Sales Order",
+            "identity": {"name": result["name"]},
+            "expected_exists": True,
+            "expected_fields": {"docstatus": result["docstatus"]},
+            "remember": False,
+        }
+
+    # Change / cancel / delete: the tool checks the result itself; these
+    # documents already belong to a process (no new process document).
+    if tool_name == "erp_update":
+        return {"doctype": args["doctype"], "identity": {"name": args["name"]},
+                "expected_exists": True, "expected_fields": {"docstatus": 0}, "remember": False}
+    if tool_name == "erp_cancel":
+        return {"doctype": args["doctype"], "identity": {"name": args["name"]},
+                "expected_exists": True, "expected_fields": {"docstatus": 2}, "remember": False}
+    if tool_name == "erp_delete":
+        return {"doctype": args["doctype"], "identity": {"name": args["name"]},
+                "expected_exists": False, "remember": False}
 
     if tool_name not in {"erp_create", "erp_submit"}:
         return {}

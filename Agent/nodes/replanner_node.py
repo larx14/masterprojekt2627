@@ -16,9 +16,11 @@ from langchain_core.output_parsers import PydanticOutputParser
 
 from Agent.context import format_documents, format_facts, format_process
 from Agent.models import Plan
-from Agent.prompts import CONDITION_RULES, DATA_RULES, get_business_rules
+from Agent.nodes.planner_node import format_situation, playbook_fit_of
+from Agent.prompts import CONDITION_RULES, DATA_RULES, PLAYBOOK_RULES, get_business_rules
 from Agent.state import PlanningState
 from Agent.texts import LANGUAGE_NAME
+from config import clock
 from config.llm_connection import LazyLLM
 from policy.loader import PolicyConfigurationError
 
@@ -35,6 +37,9 @@ FINISHED_STATUSES = ("completed", "skipped")
 
 REPLANNER_PROMPT = """You are the replanner of an ERPNext AI agent. A validated
 plan could not be completed. Create a revised plan for the REMAINING work.
+
+CURRENT TIME (local time of the company):
+{now}
 
 EMPLOYEE INSTRUCTION:
 {instruction}
@@ -66,6 +71,9 @@ KNOWN FACTS (confirmed by the employee):
 DOCUMENTS OF THIS PROCESS (created earlier in this chat):
 {documents}
 
+SITUATION (what the investigator found out before the first plan):
+{situation}
+
 REMAINING STEPS OF THE PREVIOUS PLAN (will be discarded):
 {remaining}
 
@@ -91,6 +99,8 @@ REPLANNING RULES:
   instead of violating a hard constraint.
 - Consider existing documents, commitments and active
   mitigation measures before creating new documents.
+
+{playbook_rules}
 
 {data_rules}
 
@@ -347,6 +357,7 @@ def replanner(state: PlanningState) -> dict:
 
         prompt = REPLANNER_PROMPT.format(
             instruction=(state.get("instruction") or "").strip(),
+            now=clock.now_text(),
             goal=state.get("goal") or "",
             process=format_process(state),
             tools=_dump(state.get("available_tools")),
@@ -355,6 +366,8 @@ def replanner(state: PlanningState) -> dict:
             reason=reason,
             facts=format_facts(state),
             documents=format_documents(state),
+            situation=format_situation(state),
+            playbook_rules=PLAYBOOK_RULES,
             remaining=_dump(remaining) if remaining else "None",
             data_rules=DATA_RULES,
             condition_rules=CONDITION_RULES,
@@ -362,15 +375,12 @@ def replanner(state: PlanningState) -> dict:
             language=LANGUAGE_NAME,
             schema=parser.get_format_instructions()
         )
-
     except PolicyConfigurationError as exc:
         return stop(
             "replanning_failed",
             f"Invalid business policy configuration: {exc}"
         )
 
-
-    
     structured_llm = llm.with_structured_output(
         Plan,
         method="json_mode",
@@ -430,8 +440,15 @@ def replanner(state: PlanningState) -> dict:
     # Special case: status "planned" lets the Plan Validator check the
     # revised plan. candidates are cleared, so old samples of the failed
     # step never reach the Governance Gate.
+    playbook_fit, deviation_reason = playbook_fit_of(result)
+    if state.get("playbook_fit") == "deviation" and playbook_fit == "standard":
+        # Once the run left the playbook it stays a deviation.
+        playbook_fit, deviation_reason = "deviation", state.get("deviation_reason") or ""
+
     return {
         "goal": result.goal or state.get("goal", ""),
+        "playbook_fit": playbook_fit,
+        "deviation_reason": deviation_reason,
         "proposed_steps": new_steps,
         "plan": finished + new_steps,
         "current_step": len(finished),

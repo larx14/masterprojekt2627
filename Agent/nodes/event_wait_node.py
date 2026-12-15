@@ -54,12 +54,12 @@ def event_wait(state: dict[str, Any]) -> dict:
     # Did another source already deliver the event (e.g. the invoice e-mail
     # came before the goods)? Then there is nothing to wait for.
     answer = check_event_sources(state, stage)
-    kind = parse_wait_answer(answer) if answer else None
+    kind = parse_wait_answer(answer, stage) if answer else None
 
     note = state.get("wait_note") or None       # e.g. "invoice not booked, clarify it"
     while kind not in ("confirmed", "cancel"):
         answer = interrupt(wait_payload(state, stage, note))
-        kind = parse_wait_answer(answer)
+        kind = parse_wait_answer(answer, stage)
         note = note_for(kind)
 
     waits_for = stage.get("waits_for") or {}

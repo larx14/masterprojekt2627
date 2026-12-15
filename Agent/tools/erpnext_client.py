@@ -174,6 +174,65 @@ def submit_doc(
 
     return submitted
 
+def update_doc(
+    doctype: str,
+    name: str,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Change fields of an existing DRAFT document (PUT). Submitted documents
+    cannot be changed this way (ERPNext refuses); see call_method.
+    """
+
+    url = (os.environ["ERPNEXT_URL"].rstrip("/")
+           + f"/api/resource/{quote(doctype, safe='')}/{quote(name, safe='')}")
+    headers = {
+        "Authorization": f"token {os.environ['ERPNEXT_API_KEY']}:{os.environ['ERPNEXT_API_SECRET']}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    try:
+        response = requests.put(url, json=data, headers=headers, timeout=TIMEOUT)
+    except requests.Timeout as exc:
+        raise ERPNextError("Request timed out. The change may already have been saved.") from exc
+    except requests.RequestException as exc:
+        raise ERPNextError(f"Request failed: {exc}") from exc
+
+    document = _json(response).get("data")
+    if not isinstance(document, dict):
+        raise ERPNextError("ERPNext returned an invalid document.")
+    return document
+
+
+def cancel_doc(doctype: str, name: str) -> Any:
+    """Cancel a SUBMITTED document (docstatus 1 -> 2), like the Cancel button."""
+    return call_method("frappe.client.cancel", {"doctype": doctype, "name": name})
+
+
+def delete_doc(doctype: str, name: str) -> None:
+    """Delete a document (DELETE). ERPNext only allows it for drafts and
+    cancelled documents without linked documents."""
+    url = (os.environ["ERPNEXT_URL"].rstrip("/")
+           + f"/api/resource/{quote(doctype, safe='')}/{quote(name, safe='')}")
+    headers = {
+        "Authorization": f"token {os.environ['ERPNEXT_API_KEY']}:{os.environ['ERPNEXT_API_SECRET']}",
+        "Accept": "application/json",
+    }
+    try:
+        response = requests.delete(url, headers=headers, timeout=TIMEOUT)
+    except requests.Timeout as exc:
+        raise ERPNextError("Request timed out. The document may already be deleted.") from exc
+    except requests.RequestException as exc:
+        raise ERPNextError(f"Request failed: {exc}") from exc
+    if not response.ok:
+        raise ERPNextError(f"HTTP {response.status_code}: {response.text[:300]}")
+
+
+def call_method(method: str, data: dict[str, Any]) -> Any:
+    """POST /api/method/<method>; returns "message" of the answer."""
+    return _json(_post(f"/api/method/{method}", data)).get("message")
+
+
 def map_document(
     method: str,
     source_name: str,
@@ -220,14 +279,16 @@ def prepare_payment_entry(
     *,
     bank_account: str,
     reference_date: str | None = None,
+    source_doctype: str = "Purchase Invoice",
 ) -> dict[str, Any]:
-    """Request an unsaved Payment Entry for a Purchase Invoice.
+    """Request an unsaved Payment Entry for a Purchase Invoice (we pay) or a
+    Sales Invoice (the customer pays).
 
     bank_account is the ERPNext company bank/cash GL Account name.
     This RPC must only be invoked through an approved mapping.
     """
     payload = {
-        "dt": "Purchase Invoice",
+        "dt": source_doctype,
         "dn": invoice_name,
         "bank_account": bank_account,
     }

@@ -23,6 +23,15 @@ from Governance.risk import classify_risk
 from Governance.rules import check_rules, describe_hits, invoice_as_billed
 
 
+
+def off_playbook_escalates(rules_cfg: dict, level: str | None) -> bool:
+    """rules.escalate_off_playbook: true/false for every level, or a list of
+    levels (e.g. [L1, L2]: on L3 the agent solves exceptions itself)."""
+    value = rules_cfg.get("escalate_off_playbook", True)
+    if isinstance(value, (list, tuple, set)):
+        return str(level) in {str(v) for v in value}
+    return bool(value)
+
 def _mapped_reference(state: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
     """
     The draft ERPNext prepared for this DocType in an earlier step (erp_map),
@@ -113,6 +122,10 @@ def governance_gate(
     rule_hits = [] if ctx.checked_at_creation else check_rules(ctx.action, risk, ctx.facts, rules_cfg)
     if ctx.error and rules_cfg.get("fail_closed", True):
         rule_hits.append("rule_data_unavailable")
+    # A step outside the process playbook (own solution for an exception,
+    # Planner: off_playbook) is not tried and tested: a human approves it.
+    if step.get("off_playbook") and risk != "read" and off_playbook_escalates(rules_cfg, level):
+        rule_hits.append("off_playbook")
     rule_details = describe_hits(rule_hits, ctx.action,
                                  {**ctx.facts, "rule_data_error": ctx.error}, rules_cfg)
     decision, reason, threshold = decide(scored, risk, rule_hits, level, cfg)
@@ -176,6 +189,9 @@ def governance_gate(
         # model voted for the winning action, for comparing calibration
         "sampling_mode": sampling_mode(cfg),
         "sample_models": votes_by_model(candidates, keys, scored["winner_key"]),
+        # In or outside the process playbook (Planner), for the evaluation
+        "playbook_fit": state.get("playbook_fit") or None,
+        "off_playbook": bool(step.get("off_playbook")),
         "conf_consistency": scored["conf_consistency"],
         "conf_verbal": scored["conf_verbal"],
         "threshold": threshold,

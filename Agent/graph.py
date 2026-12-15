@@ -1,7 +1,7 @@
 """
 The LangGraph graph of the agent.
 
-    planner -> plan_validator -> condition_evaluator
+    investigator -> planner -> plan_validator -> condition_evaluator
         -> skip_step (condition false) -> condition_evaluator
         -> event_wait (pauses before goods receipt / invoice)
         -> action_preparer -> governance_gate
@@ -12,7 +12,8 @@ The LangGraph graph of the agent.
     replanner -> plan_validator
     every stop -> finalizer -> responder -> END
 
-LLM nodes: planner, action_preparer, replanner, responder.
+LLM nodes: investigator (read-only tool loop), planner, action_preparer,
+replanner, responder.
 Deterministic: validator, conditions, event_wait, gate, executor,
 evaluator, finalizer. Pauses (interrupt): event_wait, human_review.
 
@@ -35,6 +36,7 @@ from Agent.nodes.executor_node import executor
 from Agent.nodes.finalizer_node import finalizer
 from Agent.nodes.governance_gate_node import governance_gate, route_after_governance
 from Agent.nodes.human_review_node import human_review, route_after_review
+from Agent.nodes.investigator_node import investigator
 from Agent.nodes.plan_validator_node import plan_validator
 from Agent.nodes.planner_node import planner
 from Agent.nodes.replanner_node import replanner, route_after_replanner
@@ -95,6 +97,9 @@ def build_planning_graph(checkpointer=None, registry: dict[str, Any] | None = No
 
     builder = StateGraph(PlanningState)
 
+    executors = registry if registry is not None else tool_registry.get_executors()
+
+    builder.add_node("investigator", partial(investigator, registry=executors))
     builder.add_node("planner", planner)
     builder.add_node("plan_validator", plan_validator)
     builder.add_node("condition_evaluator", condition_evaluator)
@@ -105,14 +110,15 @@ def build_planning_graph(checkpointer=None, registry: dict[str, Any] | None = No
     builder.add_node("human_review", human_review)
     builder.add_node(
         "executor",
-        partial(executor, registry=registry if registry is not None else tool_registry.get_executors()),
+        partial(executor, registry=executors),
     )
     builder.add_node("evaluator", evaluator)
     builder.add_node("replanner", replanner)
     builder.add_node("finalizer", finalizer)
     builder.add_node("responder", responder)
 
-    builder.add_edge(START, "planner")
+    builder.add_edge(START, "investigator")
+    builder.add_edge("investigator", "planner")
 
     builder.add_conditional_edges("planner", route_after_planner, {
         "validate": "plan_validator",

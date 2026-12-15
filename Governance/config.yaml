@@ -67,6 +67,13 @@ rules:
   escalate_new_supplier: true
   known_supplier_min_orders: 1  # bekannt = mind. so viele gebuchte Purchase Orders
   fail_closed: true             # Regel-Daten nicht ladbar (ERPNext-Fehler) -> eskalieren
+  approve_outgoing_mail: true   # Mail an Lieferanten (mail_send) -> immer Freigabe, der Mensch sieht die ganze Mail
+  escalate_off_playbook: [L1, L2]  # Schritt außerhalb des Playbooks (eigene Lösung einer Ausnahme) -> Freigabe
+                                # auf diesen Stufen; L3 löst Ausnahmen selbst (nach Konfidenz).
+                                # true = auf jeder Stufe, false = nie
+  escalate_new_customer: true   # Verkauf an einen Kunden ohne gebuchten Sales Order -> Freigabe
+  approve_cancel: true          # Stornieren eines gebuchten Belegs (erp_cancel) -> immer Freigabe
+  block_below_cost: true        # Verkaufspreis unter Herstellkosten (Item.valuation_rate) -> Freigabe
   invoice_match:                # Dreifach-Abgleich Rechnung (E-Mail) vs. Bestellung/Wareneingang
     qty_tolerance: 0            # Menge muss genau stimmen
     price_tolerance: 0.02       # Preis je Position max. 2 % Abweichung

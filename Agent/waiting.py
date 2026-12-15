@@ -30,10 +30,12 @@ CONFIRM_WORDS = frozenset({
     # English
     "received", "receive", "arrived", "arrive", "delivered", "here", "got",
     "yes", "yep", "ok", "okay", "done", "came", "continue", "go",
+    "agreed", "confirmed", "finished", "paid", "shipped", "release",
     # German
     "erhalten", "bekommen", "angekommen", "geliefert", "eingetroffen",
     "da", "ja", "jo", "passt", "weiter", "liegt", "vor", "eingegangen",
     "gekommen", "freigeben", "freigabe", "freigegeben",
+    "zugesagt", "zusage", "bestätigt", "ausgeliefert", "raus", "fertig", "bezahlt", "gezahlt",
 })
 
 CANCEL_WORDS = frozenset({
@@ -55,12 +57,20 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[\wäöüß]+", lowered)
 
 
-def parse_wait_answer(answer: Any) -> str:
+def _reply_texts(stage: dict[str, Any] | None) -> set[str]:
+    """The message(s) the confirm button of a stage sends, in every language."""
+    reply = ((stage or {}).get("waits_for") or {}).get("reply")
+    values = reply.values() if isinstance(reply, dict) else [reply]
+    return {" ".join(_words(str(v))) for v in values if v}
+
+
+def parse_wait_answer(answer: Any, stage: dict[str, Any] | None = None) -> str:
     """
     "confirmed" | "not_yet" | "cancel" | "unclear"
 
     The answer is the chat text (or {"text": ...} from the AgentService).
-    Order: cancel > negation (not yet) > confirmation > unclear.
+    The text of the stage's button (waits_for.reply) is always a confirmation.
+    Order: button text > cancel > negation (not yet) > confirmation > unclear.
     """
 
     # Event from another source (e.g. the invoice e-mail, Mail/): always a confirmation
@@ -68,6 +78,8 @@ def parse_wait_answer(answer: Any) -> str:
         return "confirmed"
 
     text = answer.get("text", "") if isinstance(answer, dict) else str(answer or "")
+    if " ".join(_words(text)) in _reply_texts(stage):
+        return "confirmed"
     words = set(_words(text))
 
     if words & CANCEL_WORDS:
@@ -120,6 +132,17 @@ def is_write_step(state: dict[str, Any], step: dict[str, Any] | None) -> bool:
     return bool(step) and _risk(state, step.get("tool")) not in (None, "read")
 
 
+# Steps that create or book a document of a stage. Only these wait for the
+# event of the stage and are announced as "created": changing, cancelling or
+# deleting a document (erp_update*, erp_cancel, erp_delete) or sending an
+# e-mail does not move the process to the next stage.
+STAGE_TOOLS = frozenset({"erp_create", "erp_submit"})
+
+
+def is_stage_step(state: dict[str, Any], step: dict[str, Any] | None) -> bool:
+    return is_write_step(state, step) and step.get("tool") in STAGE_TOOLS
+
+
 def wrote_in_this_run(state: dict[str, Any]) -> bool:
     """True if a write step of this run was executed successfully."""
 
@@ -140,14 +163,15 @@ def stage_to_wait_for(
     The playbook stage the agent has to wait for before this step, or None.
 
     Waits if all hold:
-    - the step writes to ERPNext (lookups may run before the event),
+    - the step creates or books a document (erp_create, erp_submit; lookups,
+      changes, cancelling and deleting never wait),
     - it belongs to a stage with waits_for (goods receipt, invoice),
     - the event of this stage was not confirmed in this run yet,
     - something was already written in this run (otherwise the employee
       started this stage himself, see module docstring).
     """
 
-    if not is_write_step(state, step):
+    if not is_stage_step(state, step):
         return None
 
     stage = stage_for_step(playbook, step)
@@ -175,7 +199,7 @@ def new_documents(state: dict[str, Any]) -> list[dict[str, str]]:
     for step in state.get("plan") or []:
         record = results.get(step.get("id")) or {}
         result = record.get("result")
-        if (record.get("status") == "completed" and is_write_step(state, step)
+        if (record.get("status") == "completed" and is_stage_step(state, step)
                 and isinstance(result, dict) and result.get("doctype") and result.get("name")
                 and result["name"] not in announced):
             found[result["doctype"]] = result["name"]

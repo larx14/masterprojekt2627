@@ -1303,3 +1303,15 @@
 @media (max-width: 1100px) {
   #ai-process-app .dash-span2 { grid-column: auto; }
 }
+
+/* ---------- E-Mails eines Vorgangs ---------- */
+#ai-process-app .dash-mail { border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; background: #fff; }
+#ai-process-app .dash-mail.is-out { border-left: 3px solid var(--primary); }
+#ai-process-app .dash-mail.is-in { border-left: 3px solid var(--green); }
+#ai-process-app .dash-mail > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+#ai-process-app .dash-mail > summary::-webkit-details-marker { display: none; }
+#ai-process-app .dash-mail-dir { font-weight: 700; color: var(--muted); }
+#ai-process-app .dash-mail-subject { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: 13px; }
+#ai-process-app .dash-mail > .dash-muted { margin-top: 4px; }
+#ai-process-app .dash-mail-body { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #f8f9fc; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#ai-process-app .dash-mail-hint { margin-top: 6px; font-size: 12px; color: var(--primary); }

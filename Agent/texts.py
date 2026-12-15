@@ -38,6 +38,7 @@ TEXTS = {
         "cancel_button": "Abbrechen",
         "cancel_reply": "Abbrechen",
         # status line (activity)
+        "investigator": "Ich verschaffe mir einen Überblick …",
         "planner": "Ich plane die Aufgabe …",
         "plan_validator": "Ich prüfe den Plan …",
         "replanner": "Ich passe den Plan an …",
@@ -57,6 +58,7 @@ TEXTS = {
         "not_understood": "I did not understand that.",
         "cancel_button": "Cancel",
         "cancel_reply": "cancel",
+        "investigator": "Looking into the situation …",
         "planner": "Planning the task …",
         "plan_validator": "Checking the plan …",
         "replanner": "Adjusting the plan …",

@@ -36,7 +36,7 @@ STEP_NODES = {
     "governance_gate", "executor", "evaluator",
 }
 NODE_TEXTS = {
-    "planner", "plan_validator", "replanner", "human_review",
+    "investigator", "planner", "plan_validator", "replanner", "human_review",
     "event_wait", "finalizer", "responder",
 }
 
@@ -55,6 +55,9 @@ NODE_TEXTS = {
 # chat_history, process_context, autonomy_level and playbook_id are set
 # fresh for every run (_load_context, select_for_run).
 RESET_FIELDS = {
+    "situation": {},
+    "playbook_fit": "",
+    "deviation_reason": "",
     "goal": "",
     "proposed_steps": [],
     "plan": [],
@@ -106,6 +109,30 @@ def _label(node: str | None, state: dict) -> str | None:
     return t("step", speech=speech.rstrip(". "), index=index + 1, total=len(state.get("plan") or []))
 
 
+def _mail_message(tool: str | None, record: dict) -> str | None:
+    """Chat text for a written draft (the whole e-mail) or a sent e-mail."""
+
+    if record.get("status") != "completed" or tool not in ("mail_draft", "mail_send"):
+        return None
+    result = record.get("result") or {}
+
+    if tool == "mail_send":
+        return f"✉️ E-Mail #{result.get('name')} an {result.get('to')} wurde gesendet."
+
+    try:
+        from Mail import mail_store
+        draft = mail_store.get_backend().get(result.get("name")) or {}
+    except Exception:
+        draft = {}
+    if not draft:
+        return f"✉️ Entwurf #{result.get('name')} angelegt."
+    return (f"✉️ Entwurf #{draft['id']} an {draft.get('recipient')}\n"
+            f"Betreff: {draft.get('subject')}\n\n"
+            f"{draft.get('body')}\n\n"
+            f"Zum Versenden: „Sende Entwurf {draft['id']}“ – vor dem Versand bekommst du die "
+            f"Mail noch einmal zur Freigabe.")
+
+
 def _executor_message(update: dict, state: dict) -> str | None:
     """Text für die Chatnachricht nach einem Executor-Lauf."""
 
@@ -116,6 +143,11 @@ def _executor_message(update: dict, state: dict) -> str | None:
     record = (update.get("step_results") or {}).get(step.get("id"))
     if not record:
         return None  # z. B. execution_blocked: kein Ergebnis
+
+    # E-mails are always shown in the chat (drafts to read, sent ones to know).
+    mail_text = _mail_message(step.get("tool"), record)
+    if mail_text:
+        return mail_text
 
     # Only with CHAT_PROGRESS=on (default off: the status line shows the
     # progress, the chat keeps only questions and the answer).
@@ -336,13 +368,27 @@ class AgentService:
         return ActivityService.get(process_id)
 
     @staticmethod
+    def pending_interrupt(process_id: str) -> dict | None:
+        """Payload of the pause this chat waits in (wait / approval), or None."""
+        return _pending_interrupt(get_graph(), _config(process_id))
+
+    @staticmethod
     def waits_for(process_id: str, event: str) -> bool:
         """True if the chat's run is paused at a waiting point for this event."""
         payload = _pending_interrupt(get_graph(), _config(process_id))
         return bool(payload) and payload.get("type") == "wait" and payload.get("event") == event
 
     @staticmethod
-    def process_instruction(instruction: str, process_id: str | None = None, notify=None):
+    def process_instruction(instruction: str, process_id: str | None = None, notify=None,
+                            new_run: bool = False):
+        """
+        new_run=True: start a new run even if the thread waits at a waiting
+        point (goods / invoice). Used for new information from outside
+        (supplier e-mail, follow-up, services/process_trigger.py): the agent
+        looks at the situation again instead of reading the e-mail as the
+        answer "goods arrived?". The paused wait is dropped; the new plan
+        reaches it again if it is still needed.
+        """
 
         if not instruction or not instruction.strip():
             raise ValueError("Instruction must not be empty.")
@@ -353,7 +399,7 @@ class AgentService:
         # scripts) a random thread is used so runs do not interfere.
         config = _config(process_id or f"no-process:{uuid.uuid4()}")
 
-        payload = _pending_interrupt(graph, config)
+        payload = None if new_run else _pending_interrupt(graph, config)
 
         if payload is not None:
             # The thread waits (human_review or event_wait): this message is

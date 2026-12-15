@@ -82,9 +82,24 @@ def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[
         return "run", (f"Neuer Lauf · Autonomie {event.get('autonomy_level') or '-'} · "
                        f"Playbook {event.get('playbook_id') or 'keins'} · Auswahl: {event.get('playbook_selection') or '-'}")
 
+    if name in ("investigation", "investigation_failed"):
+        calls = event.get("steps") or []
+        tools = ", ".join(f"{c.get('tool')}{'' if c.get('ok') else ' ✗'}" for c in calls) or "keine Abfragen"
+        situation = event.get("situation") or {}
+        text = f"Lage geprüft ({len(calls)} Abfragen: {tools})"
+        if situation.get("summary"):
+            text += f" – {_short(situation['summary'], 200)}"
+        if situation.get("is_exception"):
+            text += " · Ausnahme"
+        if name == "investigation_failed":
+            return "error", text + f" · abgebrochen: {_short(event.get('reason'))}"
+        return "plan", text
+
     if name == "plan_created":
         steps_count = len(event.get("forwarded_steps") or [])
         text = f"Plan: {steps_count} Schritte – {_short(event.get('goal'), 120)}"
+        if event.get("playbook_fit") == "deviation":
+            text += f" · ABWEICHUNG vom Playbook: {_short(event.get('deviation_reason'), 160)}"
         if event.get("missing_info"):
             text += f" · fehlt: {_short(event['missing_info'])}"
         if event.get("abort_reason"):

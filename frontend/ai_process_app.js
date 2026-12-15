@@ -2757,6 +2757,11 @@
     unmatched: ["keine Bestellung", "bad"], invalid: ["nicht lesbar", "bad"],
     rejected_sender: ["Absender gesperrt", "bad"], duplicate: ["doppelt", ""]
   };
+  const MAIL_STATUS_DE = {
+    draft: ["Entwurf", "dec-escalate"], sending: ["wird gesendet", ""], sent: ["gesendet", "ok"],
+    delivered: ["empfangen", "human"], matched: ["wartet", ""], delivering: ["wird übergeben", ""],
+    invoice: ["Rechnung", ""]
+  };
   const DOCTYPE_DE = {
     "Material Request": "Materialanforderung", "Purchase Order": "Bestellung",
     "Purchase Receipt": "Wareneingang", "Purchase Invoice": "Eingangsrechnung",
@@ -3605,6 +3610,38 @@
     });
     docs.appendChild(docList);
     side.appendChild(docs);
+
+    // E-Mails des Vorgangs: eingegangen, Entwürfe des Agenten, gesendet
+    const mailCard = card("E-Mails");
+    const mails = detail.mails || [];
+    if (!mails.length) mailCard.appendChild(emptyNote("Keine E-Mails zu diesem Vorgang."));
+    mails.slice().reverse().forEach(m => {
+      const box = el("details", "dash-mail " + (m.direction === "out" ? "is-out" : "is-in"));
+      box.open = dash.openVariants.has("mail-" + m.id);
+      box.addEventListener("toggle", () => {
+        if (box.open) dash.openVariants.add("mail-" + m.id);
+        else dash.openVariants.delete("mail-" + m.id);
+      });
+      const head = el("summary");
+      const [label, cls] = MAIL_STATUS_DE[m.status] || [m.status, ""];
+      head.append(
+        el("span", "dash-mail-dir", m.direction === "out" ? "↗" : "↙"),
+        el("span", "dash-mail-subject", m.subject || "(ohne Betreff)"),
+        pill(label, cls)
+      );
+      box.appendChild(head);
+      const date = parseDate(m.at);
+      box.appendChild(el("div", "dash-muted",
+        (m.direction === "out" ? "an " + (m.recipient || "?") : "von " + (m.sender || "?")) +
+        (date ? ` · ${formatShortDate(date)} ${formatTime(date)}` : "") + ` · #${m.id}`));
+      box.appendChild(el("div", "dash-mail-body", m.body || ""));
+      if (m.status === "draft") {
+        box.appendChild(el("div", "dash-mail-hint",
+          `Zum Versenden im Chat schreiben: „Sende Entwurf ${m.id}“ (mit Freigabe).`));
+      }
+      mailCard.appendChild(box);
+    });
+    side.appendChild(mailCard);
 
     const inv = card("Rechnungs-Mails");
     if (!detail.invoices.length) inv.appendChild(emptyNote("Keine Rechnung per E-Mail."));

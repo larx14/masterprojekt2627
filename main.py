@@ -19,7 +19,9 @@ from api.process_routes import router as process_router
 from api.chat_routes import router as chat_router
 from api.mail_routes import router as mail_router
 from api.dashboard_routes import router as dashboard_router
+from api.agenda_routes import router as agenda_router
 from Mail import poller
+from autonomy import scheduler
 
 
 # Umgebungsvariablen laden
@@ -29,7 +31,10 @@ load_dotenv(override=True)
 async def lifespan(app: FastAPI):
     # Postfach für Rechnungen abfragen (Mail/), aus ohne Zugangsdaten in .env
     poller.start()
+    # Wiedervorlagen (autonomy/), aus mit SCHEDULER=off in .env
+    scheduler.start()
     yield
+    scheduler.stop()
     poller.stop()
 
 
@@ -72,3 +77,4 @@ app.include_router(process_router)
 app.include_router(chat_router)
 app.include_router(mail_router)
 app.include_router(dashboard_router)
+app.include_router(agenda_router)

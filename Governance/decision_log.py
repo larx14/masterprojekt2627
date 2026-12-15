@@ -22,12 +22,13 @@ COLUMNS = (
     "decision", "reason", "chosen_action", "final_action",
     "human_action", "corrected", "correct",
     "sampling_mode", "sample_models",
+    "playbook_fit", "off_playbook",
 )
 
 JSON_COLUMNS = {"distribution", "rule_hits", "chosen_action", "final_action", "sample_models"}
 
-# Added by sql/005. Without the migration the record is written without them.
-OPTIONAL_COLUMNS = {"sampling_mode", "sample_models"}
+# Added by sql/005 and sql/007. Without the migration the record is written without them.
+OPTIONAL_COLUMNS = {"sampling_mode", "sample_models", "playbook_fit", "off_playbook"}
 UPDATABLE = {"final_action", "human_action", "corrected", "correct"}
 
 

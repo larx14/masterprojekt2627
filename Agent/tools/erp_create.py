@@ -18,7 +18,16 @@ SUPPORTED_DOCTYPES = frozenset({
     "Purchase Receipt",
     "Purchase Invoice",
     "Payment Entry",
-    "Supplier", 
+    "Supplier",
+    # Selling
+    "Customer",
+    "Quotation",
+    "Sales Order",
+    "Delivery Note",
+    "Sales Invoice",
+    # Production
+    "Work Order",
+    "Stock Entry",
 })
 
 RESULT_FIELDS = {
@@ -41,8 +50,9 @@ def get_create_tool_specs() -> list[dict[str, Any]]:
         "name": "erp_create",
         "description": (
             "Create a draft ERPNext document (docstatus 0). Supported DocTypes: "
-            "Material Request, Purchase Order, Purchase Receipt, "
-            "Purchase Invoice, Payment Entry. Use verified field names and "
+            "buying (Material Request, Purchase Order, Purchase Receipt, Purchase Invoice, "
+            "Supplier), selling (Customer, Quotation, Sales Order, Delivery Note, Sales Invoice), "
+            "production (Work Order, Stock Entry) and Payment Entry. Use verified field names and "
             "business values. For documents based on earlier documents, "
             "preserve source-document and source-row references. "
             "This tool never submits documents. "
@@ -78,6 +88,52 @@ def _validate_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return doctype, deepcopy(data)
 
 
+def _erp_datetime(value: Any) -> Any:
+    """'2026-12-14T16:51:00+01:00' -> '2026-12-14 16:51:00' (ERPNext format, local time)."""
+    if isinstance(value, str) and "T" in value:
+        text = value.replace("T", " ")
+        for sep in ("+", "Z"):
+            if sep in text[10:]:
+                text = text[:10] + text[10:].split(sep)[0]
+        if text.count("-") > 2:                      # negative offset
+            text = text[:10] + text[10:].rsplit("-", 1)[0]
+        return text if len(text) > 16 else text + ":00"
+    return value
+
+
+def complete_work_order(data: dict[str, Any]) -> dict[str, Any]:
+    """bom_no = the default BOM of the item (fixed rule, not an LLM decision);
+    dates in ERPNext format."""
+    data = deepcopy(data)
+    item = (data.get("production_item") or "").strip()
+    if not item:
+        raise ValueError("Work Order needs production_item (the item code, e.g. FG-003).")
+
+    # The item code; an item name (e.g. "Soft Pretzel") is resolved to its code.
+    rows = client.get_list("Item", [["name", "=", item]], ["name", "default_bom"], 1)
+    if not rows:
+        rows = client.get_list("Item", [["item_name", "like", f"%{item.rstrip('s')}%"], ["disabled", "=", 0]],
+                               ["name", "default_bom"], 2)
+        if len(rows) != 1:
+            raise ValueError(f"production_item '{item}' is not an item code (use the item_code, e.g. FG-003).")
+    data["production_item"] = item = rows[0]["name"]
+
+    if not data.get("bom_no"):
+        bom = rows[0].get("default_bom")
+        for filters in ([["is_default", "=", 1]], [["is_active", "=", 1]]):   # default, else any active
+            if bom:
+                break
+            found = client.get_list("BOM", [["item", "=", item], ["docstatus", "=", 1], *filters], ["name"], 1)
+            bom = found[0]["name"] if found else None
+        if not bom:
+            raise ValueError(f"{item} has no submitted BOM (recipe); it cannot be produced.")
+        data["bom_no"] = bom
+    for field in ("planned_start_date", "planned_end_date", "expected_delivery_date"):
+        if field in data:
+            data[field] = _erp_datetime(data[field])
+    return data
+
+
 def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """Create one draft; never submit or automatically retry a write."""
     if tool != "erp_create":
@@ -87,6 +143,12 @@ def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         doctype, data = _validate_args(args)
     except (ValueError, TypeError) as exc:
+        return {"status": "failed", "result": None, "errors": [str(exc)]}
+
+    try:
+        if doctype == "Work Order":
+            data = complete_work_order(data)
+    except (ValueError, ERPNextError) as exc:
         return {"status": "failed", "result": None, "errors": [str(exc)]}
 
     try:

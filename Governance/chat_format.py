@@ -34,6 +34,12 @@ RULE_LABELS = {
     "amount_over_limit": "amount above the limit",
     "price_deviation": "price differs from the supplier's price",
     "rule_data_unavailable": "rule data could not be loaded",
+    "off_playbook": "step outside the process playbook",
+    "outgoing_mail": "outgoing e-mail",
+    "new_customer": "new customer",
+    "below_cost": "sales price below cost",
+    "cancel_document": "cancelling a booked document",
+    "invoice_mismatch": "invoice does not match order and receipt",
 }
 
 LEVEL_LABELS = {
@@ -52,6 +58,12 @@ TOOL_VERBS = {
     "erp_count": "Count",
     "erp_buying_options": "Find buying options",
     "erp_next_number": "Find the next number",
+    "erp_update_order": "Change the order",
+    "erp_update_sales_order": "Change the customer order",
+    "erp_update": "Change the draft",
+    "erp_cancel": "Cancel",
+    "erp_delete": "Delete the draft",
+    "mail_send": "Send the e-mail draft",
 }
 
 

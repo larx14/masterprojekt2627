@@ -25,8 +25,8 @@ def get_submit_tool_specs() -> list[dict[str, Any]]:
         "name": "erp_submit",
         "description": (
             "Submit exactly one existing ERPNext draft by DocType and document "
-            "name. Supported DocTypes: Material Request, Purchase Order, "
-            "Purchase Receipt, Purchase Invoice, Payment Entry. "
+            "name. Supported DocTypes: the same as erp_create (buying, selling, "
+            "production, Payment Entry). "
             "Only use a verified document name returned by an earlier step. "
             "Submission may have financial or inventory side effects."
         ),

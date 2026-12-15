@@ -52,6 +52,44 @@ CONDITION_RULES = """CONDITIONAL STEPS:
   skipped, so later steps must still get their data; for alternative
   paths use "any"."""
 
+# Planner and Replanner: say whether the plan follows the process playbook
+# (Agent/models.py Plan.playbook_fit, PlanStep.off_playbook).
+PLAYBOOK_RULES = """PLAYBOOK FIT (always say it, never hide a deviation):
+- playbook_fit "standard": the plan does what the PROCESS PLAYBOOK prescribes.
+- playbook_fit "deviation": the situation does not fit the playbook (see
+  SITUATION, e.g. partial delivery, supplier cannot deliver, price change,
+  wrong invoice). Then: still use the playbook defaults where they apply,
+  set "off_playbook": true on every step that is your own solution, and
+  explain in deviation_reason in one sentence why the playbook does not fit.
+- playbook_fit "none": no playbook applies (questions, other tasks).
+- A step the employee explicitly asks for (e.g. "delete draft X", "cancel
+  order Y", "change the quantity to 40") is never off_playbook: it is the
+  employee's decision, not your own solution. Use playbook_fit "none" if
+  the whole request is such a task.
+- For an exception weigh the options in this order: the bakery can keep
+  producing (enough stock in time) > price > little stock / capital.
+
+MAPPING (erp_map_document):
+- erp_map_document only PREPARES an unsaved document; nothing exists in
+  ERPNext yet and it has no name. Always plan three steps: erp_map_document
+  -> erp_create (the prepared document) -> erp_submit (the name from
+  erp_create). Never plan erp_submit directly after erp_map_document.
+
+AGENT TOOLS (they change only the agent's own data):
+- followup_create when something can only be checked later (promised
+  delivery date, expected answer or invoice); note_write for facts that
+  matter for later processes. Use them only when they help.
+
+E-MAILS TO SUPPLIERS:
+- To write to a supplier plan mail_draft and then mail_send with the draft
+  id (depends_on the draft step). mail_send always shows the complete
+  e-mail to a human for approval before it is sent, so propose sending
+  when contacting the supplier is the right next step. If the employee
+  only wants a draft, plan mail_draft alone.
+- "Sende Entwurf 12" / "send the draft": plan mail_send with that id.
+- An answer to an e-mail: set reply_to_mail_id, so the answer of the
+  supplier comes back to this process."""
+
 def get_business_rules() -> str:
     """Return the business policy and decision-making guidance."""
 

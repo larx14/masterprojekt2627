@@ -17,10 +17,14 @@ from Agent.tools import erpnext_client as client
 from Agent.tools.erpnext_client import ERPNextError
 from Agent.tools.registry import (
     MAPPING_METHODS,
+    SPECIAL_MAPPINGS,
     render_mapping_overview,
 )
 
-PAYMENT_SOURCE = ("Purchase Invoice", "Payment Entry")
+PAYMENT_SOURCES = {("Purchase Invoice", "Payment Entry"), ("Sales Invoice", "Payment Entry")}
+PAYMENT_SOURCE = ("Purchase Invoice", "Payment Entry")          # kept for older imports
+STOCK_ENTRY_PURPOSES = ("Material Transfer for Manufacture", "Manufacture")
+WORK_ORDER_METHOD = "erpnext.manufacturing.doctype.work_order.work_order.make_stock_entry"
 RESULT_FIELDS = {
     "mapped": "bool",
     "source_doctype": "str",
@@ -35,18 +39,24 @@ def get_map_tool_specs() -> list[dict[str, Any]]:
         "name": "erp_map_document",
         "description": (
             "Prepare an unsaved target ERPNext document from a verified source. "
+            "The result has NO name and is not saved: the next step must be erp_create "
+            "with it, then erp_submit with the name from erp_create. "
             "Only approved mappings are available. "
             "Purchase Invoice -> Payment Entry requires a verified bank_account "
             "(the company bank/cash GL Account, not a Bank Account record). "
             "Do not invent accounting data or payment references.\n"
             "mapping_args (only these keys are accepted):\n"
             "- Material Request -> Purchase Order: {\"supplier\": \"<supplier ID>\"} or {}\n"
-            "- Purchase Invoice -> Payment Entry: {\"bank_account\": \"<GL account>\", "
+            "- Purchase Invoice -> Payment Entry (we pay) and Sales Invoice -> Payment Entry "
+            "(the customer pays): {\"bank_account\": \"<GL account>\", "
             "\"reference_date\": \"YYYY-MM-DD\"}\n"
+            "- Work Order -> Stock Entry: {\"purpose\": \"Material Transfer for Manufacture\" "
+            "(raw materials to production) or \"Manufacture\" (finished goods produced), "
+            "\"qty\": <number>}\n"
             "- all other mappings: {}\n"
             "Prices, quantities, dates, invoice numbers and payment references are NOT "
             "mapping_args; they are set in the following erp_create step.\n"
-            f"{render_mapping_overview()}\n- Purchase Invoice -> Payment Entry"
+            f"{render_mapping_overview()}"
         ),
         "risk": "read",  # Governance should additionally consider target_doctype.
         "parameters": {
@@ -68,7 +78,16 @@ def _validate_map_args(args: dict[str, Any]) -> tuple[str, str, str, str, dict]:
         raise ValueError("A valid source document name is required.")
     if not isinstance(options, dict):
         raise ValueError("Mapping options must be a dictionary.")
-    if (source, target) == PAYMENT_SOURCE:
+    if (source, target) == ("Work Order", "Stock Entry"):
+        if set(options) - {"purpose", "qty"}:
+            raise ValueError("Work Order -> Stock Entry accepts only purpose and qty.")
+        if options.get("purpose") not in STOCK_ENTRY_PURPOSES:
+            raise ValueError(f"purpose must be one of {STOCK_ENTRY_PURPOSES}.")
+        qty = options.get("qty")
+        if not isinstance(qty, (int, float)) or isinstance(qty, bool) or qty <= 0:
+            raise ValueError("qty must be a positive number.")
+        return "work_order_stock_entry", name, source, target, options
+    if (source, target) in PAYMENT_SOURCES:
         if set(options) - {"bank_account", "reference_date"}:
             raise ValueError("Unsupported Payment Entry mapping options.")
         bank = options.get("bank_account")
@@ -101,11 +120,19 @@ def run_map_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         method, source_name, source, target, options = _validate_map_args(args)
         if method == "payment":
+            extra = {} if source == "Purchase Invoice" else {"source_doctype": source}
             document = client.prepare_payment_entry(
                 source_name,
                 bank_account=options["bank_account"],
                 reference_date=options.get("reference_date"),
+                **extra,
             )
+        elif method == "work_order_stock_entry":
+            document = client.call_method(WORK_ORDER_METHOD, {
+                "work_order_id": source_name,
+                "purpose": options["purpose"],
+                "qty": options["qty"],
+            })
         else:
             document = client.map_document(
                 method=method, source_name=source_name, mapping_args=options

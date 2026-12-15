@@ -1,5 +1,6 @@
 from typing import Literal
 
+from config.clock import iso_utc
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -27,7 +28,7 @@ def row_to_dict(row):
         "name": row[1],
         "description": row[2],
         "status": (row[3] or "INACTIVE").upper(),
-        "created_at": str(row[4]) if row[4] else None,
+        "created_at": iso_utc(row[4]),
         "autonomy_level": row[5] or "L1",
     }
 

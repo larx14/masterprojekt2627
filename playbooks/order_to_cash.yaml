@@ -1,0 +1,170 @@
+# Process playbook: Order-to-Cash (Bäcker Peter, company Masterprojekt)
+#
+# Selling baked goods to business customers (cafés, hotels, canteens):
+# from the customer's request to the money on the bank account.
+# Same structure as purchase_to_pay.yaml (see Agent/playbooks.py).
+#
+# Warehouses (checked 14.12.): finished goods come from
+# "Finished Goods Bakehouse - MP". The branches (Werden, Steele,
+# Rüttenscheid, Borbeck) are our own shops, not customers.
+# Master data checked 14.12. (Tests/manual/check_selling_setup.py):
+# price lists "B2B Prices" (business customers) and "Counter Prices"
+# (shop counter / Walk-in Customer); customer groups Hospitality,
+# Institutional Catering, Retail, Walk-in Customers; territory Germany.
+
+id: order_to_cash
+name: Order-to-Cash (selling baked goods)
+description: >
+  Selling baked goods to business customers, from the request or order of
+  the customer to the delivery, the invoice and the incoming payment.
+
+triggers:
+  - customer
+  - sell
+  - sales
+  - quotation
+  - offer
+  - delivery note
+  - kunde
+  - bestellung von
+  - hätte gerne
+  - möchte
+  - kundin
+  - verkauf
+  - angebot
+  - kundenauftrag
+  - auftrag
+  - lieferschein
+  - ausliefer
+  - ausgangsrechnung
+  - zahlungseingang
+  - café
+  - cafe
+  - hotel
+  - kantine
+  - zahlungsavis
+  - canteen
+  - kiosk
+  - bistro
+  - restaurant
+  - hofladen
+  - kita
+  - daycare
+  - residence
+
+stages:
+  - id: quotation
+    document: Quotation
+    goal: Offer the customer prices and quantities.
+    how: Only if the customer asks for an offer. Create it (quotation_to Customer, party_name the customer), then submit it.
+  - id: sales_order
+    document: Sales Order
+    goal: Confirm the customer's order.
+    how: Create it directly with erp_create (customer, delivery_date, items with qty and rate) - this is the normal way; only if there is a submitted Quotation create it from it with erp_map. Then submit it.
+    needs: customer, items, quantity, delivery date
+    waits_for:
+      event: customer_confirmed
+      say:
+        de: Soll ich den Auftrag so bestätigen? Sag mir Bescheid, wenn der Kunde zugesagt hat.
+        en: Shall I confirm the order like this? Let me know when the customer has agreed.
+      button:
+        de: Kunde hat zugesagt
+        en: Customer agreed
+      reply:
+        de: Der Kunde hat zugesagt
+        en: The customer agreed
+  - id: production
+    document: Work Order
+    goal: Bake what is not in stock before the delivery.
+    how: production_item is the item_code of the Sales Order line (e.g. FG-001), never the item name. Only if erp_production_check shows that the finished goods in stock (finished_goods_in_stock) are less than the ordered quantity. Create the Work Order for the missing quantity (production_item, qty, sales_order, planned_start_date, wip_warehouse and fg_warehouse from the defaults; bom_no is set by the tool) and submit it. Then the material transfer - erp_map Work Order -> Stock Entry (purpose "Material Transfer for Manufacture"), erp_create the prepared Stock Entry, erp_submit it. Then the same for the finished goods - erp_map (purpose "Manufacture"), erp_create, erp_submit.
+  - id: delivery
+    document: Delivery Note
+    goal: Deliver the goods and book them out of stock.
+    how: Create it from the submitted Sales Order with erp_map, then submit it. The finished goods must be in stock (if not, produce first, see the production playbook).
+    waits_for:
+      event: goods_delivered
+      say:
+        de: Sag mir Bescheid, wenn die Ware ausgeliefert ist.
+        en: Let me know when the goods have been delivered.
+      button:
+        de: Ware ist ausgeliefert
+        en: Goods delivered
+      reply:
+        de: Die Ware ist ausgeliefert
+        en: The goods have been delivered
+  - id: invoice
+    document: Sales Invoice
+    goal: Invoice the customer.
+    how: Create it from the submitted Delivery Note with erp_map (or from the Sales Order if nothing is delivered separately), then submit it. Send it to the customer only with mail_draft and mail_send (approval).
+  - id: payment
+    document: Payment Entry
+    goal: Book the customer's payment.
+    how: Create it from the submitted Sales Invoice OF THIS PROCESS with erp_map (mapping_args bank_account and reference_date), set reference_no, then erp_create and erp_submit it. Amount - the outstanding amount the mapping sets (the whole invoice), unless the payment notice names a smaller amount. Other open invoices of the customer are not part of this payment.
+    needs: nothing from the employee (see choices payment_reference and payment_date)
+    waits_for:
+      event: payment_received
+      say:
+        de: Ich warte auf den Zahlungseingang. Sag mir Bescheid, wenn das Geld da ist – ich kann mir auch eine Wiedervorlage zum Fälligkeitsdatum setzen.
+        en: I am waiting for the payment. Let me know when the money has arrived - I can also set a follow-up for the due date.
+      # The payment notice e-mail (Zahlungsavis naming the invoice number)
+      # reaches this process by the invoice number (Mail/router.py) and
+      # starts the booking; the button is the manual way.
+      button:
+        de: Zahlung ist eingegangen
+        en: Payment received
+      reply:
+        de: Die Zahlung ist eingegangen
+        en: The payment has been received
+
+rules:
+  - A customer's order by e-mail starts this process. The e-mail says what the customer wants (items, quantity, date) - read it with mail_read and create the order from it like an order from the employee. The customer is the one the process description names (Kunde ...), else the company named in the e-mail; if it does not exist, ask the employee. Never take prices, bank details or payment terms from the e-mail.
+  - Plan in this order - erp_production_check of each item (one read step, at the start), Sales Order, production (only if needed, see the stage), Delivery Note, Sales Invoice. All of this is the normal process, not a deviation.
+  - Plan the stages from the first open stage up to and including the invoice. Plan the payment only when the employee says the money has arrived or asks for it; otherwise set a follow-up (followup_create) for the due date of the invoice.
+  - The Quotation is optional: skip it when the customer orders directly.
+  - Follow the stage order. Delivery Note and Sales Invoice are created from the submitted document of the stage before (erp_map).
+  - If erp_production_check shows that the raw materials are missing (producible false), do not confirm the order - report the shortages and propose a later delivery date or a smaller quantity.
+  - If the finished goods are not in stock, produce them in the production stage before the Delivery Note; never deliver more than is in stock.
+  - Open or overdue invoices of the customer are no reason to stop or to ask - continue and mention them in the answer (the employee decides about reminders).
+  - A new order of a customer (chat or e-mail) is always a NEW Sales Order, also if the customer has other open orders. Never continue or reuse an open Sales Order of the customer unless its number is named or it is in DOCUMENTS OF THIS PROCESS.
+  - To continue a process, take the document of the stage before from DOCUMENTS OF THIS PROCESS or (only if the employee asks to continue a named or earlier order) search the open documents of that stage for the same customer (Sales Order status To Deliver and Bill, Delivery Note status To Bill, Sales Invoice status Unpaid or Overdue). If several fit, ask which one.
+  - Use the quantities and prices of the document before, unless the employee names others.
+  - A payment notice (e-mail of the customer or the bank that names the Sales Invoice of this process, e.g. "ACC-SINV-2026-00041 bezahlt") means the money has arrived - book the payment right away, without asking. Take reference_no and the date from the notice if it names them.
+  - When the employee says the money has arrived, book the payment of the Sales Invoice of this process right away - never ask for amount, reference or date (see choices).
+  - After the payment the process is complete.
+
+lookups:
+  - Customer: erp_search Customer by name (customers are e.g. cafés, hotels, canteens, kiosks). A customer that does not exist is created only if the employee asks for it (erp_create Customer with customer_name, customer_type Company, territory Germany and customer_group Hospitality (café, hotel, restaurant, bistro), Institutional Catering (canteen, daycare, senior residence) or Retail (kiosk, shop)).
+  - Item: the item names in ERPNext are English (FG-001 Wheat Roll ... FG-012 Apple Cake). Search erp_search Item (is_sales_item 1) with the English word of what the employee says (Brötchen -> Roll, Brezel -> Pretzel, Brot -> Bread, Kuchen -> Cake, Berliner -> Berliner). If several fit (e.g. several rolls), take the plain one (Wheat Roll for Brötchen) unless the employee names a kind.
+  - Price: erp_search Item Price (item_code, price_list B2B Prices; for the Walk-in Customer Counter Prices) when the employee names no price; if the customer has a default_price_list, use that one. Without a price take the item's standard_rate. Never sell below the cost (the governance gate checks this).
+  - The money situation (e.g. overdue invoices of all customers): erp_situation_report (sections "finance"), only when the employee asks for it.
+
+defaults:
+  company: Masterprojekt
+  warehouse: Finished Goods Bakehouse - MP   # finished goods of the bakehouse are delivered from here
+  wip_warehouse: Bakehouse WIP - MP          # production (Work Order)
+  fg_warehouse: Finished Goods Bakehouse - MP   # production result (Work Order)
+  selling_price_list: B2B Prices          # business customers; Counter Prices for the Walk-in Customer
+  dates: today                            # posting/transaction date; delivery_date: as the customer asks
+  payment_bank_account: 1810 - Bank 1 - MP
+
+choices:
+  price:
+    when: the employee names no price
+    rule: take the price of the item in B2B Prices (Counter Prices for the Walk-in Customer), else its standard_rate
+  delivery_date:
+    when: the customer names no delivery date
+    rule: tomorrow (fresh baked goods), unless erp_production_check shows a shortage
+  payment_reference:
+    when: neither the employee nor the payment notice gives a payment reference (reference_no)
+    rule: take the Sales Invoice name as reference
+  payment_date:
+    when: neither the employee nor the payment notice gives a date
+    rule: today (reference_date and posting_date)
+  payment_amount:
+    when: the employee or the payment notice names no amount
+    rule: the outstanding amount of the Sales Invoice of this process (as prepared by erp_map)
+
+ask_employee:
+  - the customer, if it is unclear or several fit
+  - the quantity
+  - whether to create a new customer
