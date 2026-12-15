@@ -329,14 +329,16 @@ def rule_procurement_budget(action, risk, facts, cfg):
 
 # This function checks for liquidity rule 
 def rule_liquidity_reserve(action, risk, facts, cfg):
-    """Prevent actions that violate the minimum liquidity reserve."""
+    """Prevent actions violating the minimum liquidity reserve."""
 
     args = action.get("args") or {}
 
-    if args.get("doctype") not in (
-        "Purchase Order",
-        "Payment Entry",
-    ):
+    doctype = args.get("doctype")
+
+    if doctype not in ("Purchase Order", "Payment Entry"):
+        return None
+
+    if doctype == "Payment Entry" and risk != "payment":
         return None
 
     finance = cfg.get("finance") or {}

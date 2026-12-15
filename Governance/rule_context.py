@@ -32,7 +32,9 @@ Sources are exchangeable (like the decision_log backends):
     from Governance import rule_context
     rule_context.set_source(rule_context.StaticSource())   # tests: no ERPNext
 """
-
+from copy import deepcopy
+from datetime import date
+from decimal import Decimal
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -43,8 +45,11 @@ from Governance.rules import (
 
 
 # Fields of a loaded document the rules look at
-HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount", "customer",  "quotation_to", "party_name", "company", "transaction_date", "schedule_date", "currency", )
-ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom",) 
+HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount", "customer",  "quotation_to", "party_name", 
+                 "company", "transaction_date", "schedule_date", "currency", "conversion_rate", "payment_type",  "paid_from", "paid_to", "docstatus", "base_paid_amount",
+                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate",)
+ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", "total_weight",) 
+REFERENCE_FIELDS = ("reference_doctype", "reference_name", "allocated_amount",)
 
 
 class Source(Protocol):
@@ -55,6 +60,24 @@ class Source(Protocol):
     # None = this source has no supplier prices -> last_purchase_rates
     def submitted_sales(self, customer: str) -> int | None: ...     # None = no information
     def item_costs(self, item_codes: list[str]) -> dict[str, float]: ...   # valuation rate
+    def monthly_procurement_commitments( self, company: str, month_start: str, month_end: str, exclude_order: str | None = None ) -> Decimal: ...
+    def sales_revenue(self, company: str, period_start: str, period_end: str,) -> Decimal: ...
+    def liquid_funds( self, company: str, as_of: str, ) -> Decimal: ...
+    def open_purchase_liabilities( self,  company: str,  as_of: str,) -> dict[str, Decimal]: ...
+    def unbilled_purchase_commitments( self,  company: str,  as_of: str,) -> dict[str, Decimal]: ...
+
+def _required_decimal(value: Any) -> Decimal:
+    """Return a finite Decimal or raise an error."""
+
+    if value is None or isinstance(value, bool):
+        raise ValueError("Missing or invalid numeric value.")
+
+    result = Decimal(str(value))
+
+    if not result.is_finite():
+        raise ValueError("Non-finite numeric value.")
+
+    return result
 
 
 class ERPNextSource:
@@ -103,6 +126,304 @@ class ERPNextSource:
             costs[row.get("name")] = cost
         return costs
 
+    def sales_revenue(self, company: str, period_start: str,  period_end: str, ) -> Decimal:
+        """Return net invoiced sales revenue in company currency."""
+
+        client = self._client()
+
+        filters = [
+            ["company", "=", company],
+            ["docstatus", "=", 1],
+            ["posting_date", ">=", period_start],
+            ["posting_date", "<", period_end],
+        ]
+
+        rows = client.get_list(
+            "Sales Invoice",
+            filters,
+            ["name", "base_net_total"],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Sales Invoice",
+            filters,
+        )
+
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                "Incomplete sales invoice data."
+            )
+
+        total = Decimal("0")
+
+        for row in rows:
+
+            amount = row.get("base_net_total")
+
+            if amount is None or isinstance(amount, bool):
+                raise ValueError(
+                    f"Missing invoice amount: {row.get('name')}"
+                )
+
+            amount = Decimal(str(amount))
+
+            if not amount.is_finite():
+                raise ValueError(
+                    f"Invalid invoice amount: {row.get('name')}"
+                )
+
+            total += amount
+
+        return total
+
+
+    # Get the monthly commitments so it doesn't exceed budget 
+    def monthly_procurement_commitments(self, company: str, month_start: str, month_end: str,  exclude_order: str | None = None,) -> Decimal:
+     """Return submitted purchase commitments for one month."""
+
+     filters = [
+            ["company", "=", company],
+            ["docstatus", "=", 1],
+            ["transaction_date", ">=", month_start],
+            ["transaction_date", "<", month_end],
+        ]
+
+     if exclude_order:
+            filters.append(
+                ["name", "!=", exclude_order]
+            )
+
+     rows = self._client().get_list(
+            "Purchase Order",
+            filters,
+            ["name", "base_grand_total"],
+            0,
+        )
+
+     expected_count = self._client().get_count(
+            "Purchase Order",
+            filters,
+        )
+
+     if len(rows) != expected_count:
+            raise RuntimeError(
+                "Incomplete purchase order data."
+            )
+
+     total = Decimal("0")
+
+     for row in rows:
+
+            amount = row.get("base_grand_total")
+
+            if amount is None or isinstance(amount, bool):
+                raise ValueError(
+                    f"Missing purchase order amount: "
+                    f"{row.get('name')}"
+                )
+
+            amount = Decimal(str(amount))
+
+            if not amount.is_finite() or amount < 0:
+                raise ValueError(
+                    f"Invalid purchase order amount: "
+                    f"{row.get('name')}"
+                )
+
+            total += amount
+
+     return total
+
+    def liquid_funds(
+        self,
+        company: str,
+        as_of: str,
+    ) -> Decimal:
+        """Return the combined balance of bank and cash accounts."""
+
+        client = self._client()
+
+        filters = [
+            ["company", "=", company],
+            ["account_type", "in", ["Bank", "Cash"]],
+            ["is_group", "=", 0],
+            ["disabled", "=", 0],
+        ]
+
+        accounts = client.get_list(
+            "Account",
+            filters,
+            ["name", "account_type"],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Account",
+            filters,
+        )
+
+        if len(accounts) != expected_count:
+            raise RuntimeError(
+                "Incomplete bank and cash account data."
+            )
+
+        if not accounts:
+            raise LookupError(
+                "No bank or cash accounts found."
+            )
+
+        total = Decimal("0")
+
+        for account in accounts:
+
+            balance = client.call_method(
+                "erpnext.accounts.utils.get_balance_on",
+                {
+                    "account": account["name"],
+                    "date": as_of,
+                    "in_account_currency": 0,
+                },
+            )
+
+            if balance is None or isinstance(balance, bool):
+                raise ValueError(
+                    f"Missing balance for {account['name']}."
+                )
+
+            balance = Decimal(str(balance))
+
+            if not balance.is_finite():
+                raise ValueError(
+                    f"Invalid balance for {account['name']}."
+                )
+
+            total += balance
+
+        return total
+    
+    def open_purchase_liabilities(
+        self,
+        company: str,
+        as_of: str,
+    ) -> dict[str, Decimal]:
+        """Return outstanding supplier invoices in EUR."""
+
+        client = self._client()
+
+        filters = [
+            ["company", "=", company],
+            ["docstatus", "=", 1],
+            ["posting_date", "<=", as_of],
+            ["outstanding_amount", ">", 0],
+        ]
+
+        rows = client.get_list(
+            "Purchase Invoice",
+            filters,
+            ["name", "outstanding_amount", "currency"],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Purchase Invoice",
+            filters,
+        )
+
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                "Incomplete purchase invoice data."
+            )
+
+        liabilities = {}
+
+        for row in rows:
+
+            if row.get("currency") != "EUR":
+                raise ValueError(
+                    "Foreign currency invoices are not supported."
+                )
+
+            amount = _required_decimal(
+                row.get("outstanding_amount")
+            )
+
+            if amount < 0:
+                raise ValueError(
+                    "Invalid outstanding invoice amount."
+                )
+
+            liabilities[row["name"]] = amount
+
+        return liabilities
+
+    
+    def unbilled_purchase_commitments(
+        self,
+        company: str,
+        as_of: str,
+    ) -> dict[str, Decimal]:
+        """Estimate remaining unbilled purchase commitments."""
+
+        client = self._client()
+
+        filters = [
+            ["company", "=", company],
+            ["docstatus", "=", 1],
+            ["transaction_date", "<=", as_of],
+            ["status", "not in", ["Closed", "Completed"]],
+            ["per_billed", "<", 100],
+        ]
+
+        rows = client.get_list(
+            "Purchase Order",
+            filters,
+            [
+                "name",
+                "base_grand_total",
+                "per_billed",
+            ],
+            0,
+        )
+
+        expected_count = client.get_count(
+            "Purchase Order",
+            filters,
+        )
+
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                "Incomplete purchase commitment data."
+            )
+
+        commitments = {}
+
+        for row in rows:
+
+            amount = _required_decimal(
+                row.get("base_grand_total")
+            )
+
+            billed_percentage = _required_decimal(
+                row.get("per_billed")
+            )
+
+            if amount < 0 or not 0 <= billed_percentage <= 100:
+                raise ValueError(
+                    "Invalid purchase commitment data."
+                )
+
+            remaining_ratio = (
+                Decimal("1")
+                - billed_percentage / Decimal("100")
+            )
+
+            remaining_amount = amount * remaining_ratio
+
+            commitments[row["name"]] = remaining_amount
+
+        return commitments
+
 
 class StaticSource:
     """
@@ -112,7 +433,8 @@ class StaticSource:
     """
 
     def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None,
-                 supplier_rates=None, submitted_sales=None, costs=None):
+                 supplier_rates=None, submitted_sales=None, costs=None, procurement_commitments=None, sales_invoices=None, 
+                 liquid_balances=None, purchase_liabilities=None, unbilled_commitments=None,):
         self.documents = documents or {}            # {(doctype, name): doc}
         self.orders = submitted_orders              # {supplier: count} or None
         self.rates = last_rates or {}               # {item_code: rate}
@@ -121,6 +443,12 @@ class StaticSource:
         self.costs = costs or {}                    # {item_code: valuation rate}
         self.error = error                          # simulate an unreachable ERPNext
         self.calls: list[str] = []
+        self.procurement_commitments = procurement_commitments
+        self.sales_invoices = sales_invoices
+        self.liquid_balances = liquid_balances
+        self.purchase_liabilities = purchase_liabilities
+        self.unbilled_commitments = unbilled_commitments
+
 
     def _call(self, name):
         self.calls.append(name)
@@ -158,6 +486,142 @@ class StaticSource:
         prices = self.supplier_rates.get(supplier) or {}
         return {c: prices[c] for c in item_codes if c in prices}
 
+    def monthly_procurement_commitments( self, company: str,  month_start: str, month_end: str, exclude_order: str | None = None, ) -> Decimal:
+        """Return static procurement commitments for tests."""
+
+        self._call("monthly_procurement_commitments")
+
+        if self.procurement_commitments is None:
+            raise LookupError(
+                "No static procurement commitment data configured."
+            )
+
+        total = Decimal("0")
+
+        for order in self.procurement_commitments:
+
+            if order.get("company") != company:
+                continue
+
+            if order.get("docstatus") != 1:
+                continue
+
+            if order.get("name") == exclude_order:
+                continue
+
+            order_date = order["transaction_date"]
+
+            if month_start <= order_date < month_end:
+                total += Decimal(
+                    str(order["base_grand_total"])
+                )
+
+        return total
+
+    def sales_revenue( self, company: str,   period_start: str,  period_end: str,) -> Decimal:
+        """Return static sales revenue for tests."""
+
+        self._call("sales_revenue")
+
+        if self.sales_invoices is None:
+                raise LookupError(
+                    "No static sales invoice data configured."
+                )
+
+        total = Decimal("0")
+
+        for invoice in self.sales_invoices:
+
+                if invoice.get("company") != company:
+                    continue
+
+                if invoice.get("docstatus") != 1:
+                    continue
+
+                posting_date = invoice["posting_date"]
+
+                if period_start <= posting_date < period_end:
+                    total += Decimal(
+                        str(invoice["base_net_total"])
+                    )
+
+        return total
+    
+    def liquid_funds(
+        self,
+        company: str,
+        as_of: str,
+    ) -> Decimal:
+        """Return static liquid funds for tests."""
+
+        self._call("liquid_funds")
+
+        if (
+            self.liquid_balances is None
+            or company not in self.liquid_balances
+        ):
+            raise LookupError(
+                f"No liquid funds configured for {company}."
+            )
+
+        balance = Decimal(
+            str(self.liquid_balances[company])
+        )
+
+        if not balance.is_finite():
+            raise ValueError("Invalid liquid funds.")
+
+        return balance
+
+    def open_purchase_liabilities(
+        self,
+        company: str,
+        as_of: str,
+    ) -> dict[str, Decimal]:
+        """Return static supplier liabilities for tests."""
+
+        self._call("open_purchase_liabilities")
+
+        if (
+            self.purchase_liabilities is None
+            or company not in self.purchase_liabilities
+        ):
+            raise LookupError(
+                f"No purchase liabilities configured for {company}."
+            )
+
+        return {
+            name: _required_decimal(amount)
+            for name, amount
+            in self.purchase_liabilities[company].items()
+        }
+
+
+    def unbilled_purchase_commitments(
+        self,
+        company: str,
+        as_of: str,
+    ) -> dict[str, Decimal]:
+        """Return static unbilled commitments for tests."""
+
+        self._call("unbilled_purchase_commitments")
+
+        if (
+            self.unbilled_commitments is None
+            or company not in self.unbilled_commitments
+        ):
+            raise LookupError(
+                f"No purchase commitments configured for {company}."
+            )
+
+        return {
+            name: _required_decimal(amount)
+            for name, amount
+            in self.unbilled_commitments[company].items()
+        }
+
+    
+
 
 _source: Source = ERPNextSource()
 
@@ -185,6 +649,50 @@ def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+# Needed fo monthly budget 
+def _month_bounds(today: date) -> tuple[str, str]:
+    """Return the inclusive start and exclusive end of a month."""
+
+    start = today.replace(day=1)
+
+    if today.month == 12:
+        end = date(today.year + 1, 1, 1)
+    else:
+        end = date(today.year, today.month + 1, 1)
+
+    return start.isoformat(), end.isoformat()
+
+def _revenue_period(
+    today: date,
+    months: int,
+ ) -> tuple[str, str]:
+    """Return the last completed calendar months."""
+
+    if isinstance(months, bool) or not isinstance(months, int):
+        raise ValueError("Reference months must be an integer.")
+
+    if months <= 0:
+        raise ValueError("Reference months must be positive.")
+
+    end = today.replace(day=1)
+
+    start_month_index = (
+        end.year * 12 + end.month - 1 - months
+    )
+
+    year, month = divmod(start_month_index, 12)
+
+    start = date(year, month + 1, 1)
+
+    return start.isoformat(), end.isoformat()
+
+def _today() -> date:
+    """Return the current business date."""
+
+    from config import clock
+
+    return clock.local().date()
+
 def rule_subject(doc: dict[str, Any]) -> dict[str, Any]:
     """The fields of a document the rules look at."""
 
@@ -196,6 +704,21 @@ def rule_subject(doc: dict[str, Any]) -> dict[str, Any]:
     ]
     if items:
         data["items"] = items
+
+    # This is needed for liquidity calculation 
+    references = [
+    {
+        key: reference[key]
+        for key in REFERENCE_FIELDS
+        if reference.get(key) is not None
+    }
+    for reference in doc.get("references") or []
+    if isinstance(reference, dict)
+]
+
+    if references:
+        data["references"] = references
+    
     return data
 
 
@@ -221,7 +744,354 @@ def unchanged_since_create(
             return bool(created) and canon(created) == canon(subject)
     return False
 
+def calculate_average_monthly_revenue(
+    source: Source,
+    company: str,
+    today: date,
+    reference_months: int,
+) -> Decimal:
+    """Calculate average revenue over completed months."""
 
+    period_start, period_end = _revenue_period(
+        today,
+        reference_months,
+    )
+
+    revenue = source.sales_revenue(
+        company=company,
+        period_start=period_start,
+        period_end=period_end,
+    )
+
+    if revenue < 0:
+        raise ValueError(
+            "Revenue reference period has negative net revenue."
+        )
+
+    return revenue / Decimal(reference_months)
+
+def calculate_projected_liquidity(
+    liquid_funds: Decimal,
+    liabilities: dict[str, Decimal],
+    commitments: dict[str, Decimal],
+    additional_commitment: Decimal = Decimal("0"),
+    outgoing_payment: Decimal = Decimal("0"),
+    settled_liabilities: Decimal = Decimal("0"),
+) -> Decimal:
+    """Calculate liquidity after a proposed business action."""
+
+    total_liabilities = sum(
+        liabilities.values(),
+        Decimal("0"),
+    )
+
+    total_commitments = sum(
+        commitments.values(),
+        Decimal("0"),
+    )
+
+    if any(
+        not amount.is_finite() or amount < 0
+        for amount in (
+            *liabilities.values(),
+            *commitments.values(),
+            additional_commitment,
+            outgoing_payment,
+            settled_liabilities,
+        )
+    ):
+        raise ValueError(
+            "Invalid liquidity projection input."
+        )
+
+    if not liquid_funds.is_finite():
+        raise ValueError("Invalid liquid funds.")
+
+    if settled_liabilities > total_liabilities:
+        raise ValueError(
+            "Settled liabilities exceed outstanding liabilities."
+        )
+
+    if settled_liabilities > outgoing_payment:
+        raise ValueError(
+            "Settled liabilities exceed the outgoing payment."
+        )
+
+    remaining_funds = (
+        liquid_funds - outgoing_payment
+    )
+
+    remaining_liabilities = (
+        total_liabilities - settled_liabilities
+    )
+
+    projected_liquidity = (
+        remaining_funds
+        - remaining_liabilities
+        - total_commitments
+        - additional_commitment
+    )
+
+    return min(
+        remaining_funds,
+        projected_liquidity,
+    )
+
+
+def purchase_order_commitment(
+    action: dict[str, Any],
+    commitments: dict[str, Decimal],
+) -> Decimal:
+    """Return the additional commitment of a new purchase order."""
+
+    raw_args = action.get("args") or {}
+    args = _flat(action).get("args") or {}
+
+    if args.get("currency") != "EUR":
+        raise ValueError(
+            "Only EUR purchase orders are supported."
+        )
+
+    amount = _required_decimal(
+        args.get("base_grand_total")
+    )
+
+    if amount < 0:
+        raise ValueError(
+            "Purchase order amount cannot be negative."
+        )
+
+    document_name = raw_args.get("name")
+
+    if document_name in commitments:
+        raise ValueError(
+            "Changes to existing purchase commitments "
+            "require separate validation."
+        )
+
+    return amount
+
+def payment_liquidity_effect(
+    action: dict[str, Any],
+    liabilities: dict[str, Decimal],
+) -> tuple[Decimal, Decimal]:
+    """Return outgoing payment and settled liabilities."""
+
+    args = _flat(action).get("args") or {}
+
+    payment_type = args.get("payment_type")
+
+    if payment_type != "Pay":
+        raise ValueError(
+            "Only outgoing payments are supported "
+            "by this liquidity calculation."
+        )
+
+    if (
+        args.get("paid_from_account_currency") != "EUR"
+        or args.get("paid_to_account_currency") != "EUR"
+    ):
+        raise ValueError(
+            "Only EUR payments are supported."
+        )
+
+    outgoing_payment = _required_decimal(
+        args.get("paid_amount")
+    )
+
+    if outgoing_payment <= 0:
+        raise ValueError(
+            "Outgoing payment must be positive."
+        )
+
+    allocations = {}
+
+    references = args.get("references") or []
+
+    if not isinstance(references, list):
+        raise ValueError(
+            "Invalid payment references."
+        )
+
+    for reference in references:
+
+        if not isinstance(reference, dict):
+            raise ValueError(
+                "Invalid payment reference."
+            )
+
+        if reference.get("reference_doctype") != "Purchase Invoice":
+            continue
+
+        name = reference.get("reference_name")
+
+        if not name or name not in liabilities:
+            raise ValueError(
+                f"Unknown outstanding invoice: {name}"
+            )
+
+        allocated_amount = _required_decimal(
+            reference.get("allocated_amount")
+        )
+
+        if allocated_amount < 0:
+            raise ValueError(
+                "Allocated amount cannot be negative."
+            )
+
+        allocations[name] = (
+            allocations.get(name, Decimal("0"))
+            + allocated_amount
+        )
+
+        if allocations[name] > liabilities[name]:
+            raise ValueError(
+                f"Allocation exceeds outstanding "
+                f"amount of invoice {name}."
+            )
+
+    settled_liabilities = sum(
+        allocations.values(),
+        Decimal("0"),
+    )
+
+    if settled_liabilities > outgoing_payment:
+        raise ValueError(
+            "Settled liabilities exceed the outgoing payment."
+        )
+
+    return outgoing_payment, settled_liabilities
+
+def load_liquidity_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Load and calculate liquidity facts for a proposed action."""
+
+    args = _flat(action).get("args") or {}
+
+    doctype = args.get("doctype")
+
+    if doctype not in ("Purchase Order", "Payment Entry"):
+        return
+
+    # Never reuse previously calculated liquidity facts.
+    facts.pop("monthly_average_revenue", None)
+    facts.pop("projected_liquidity_after_action", None)
+
+    company = args.get("company")
+
+    if not company:
+        raise ValueError(
+            "Company is required for liquidity checks."
+        )
+
+    finance = business_cfg.get("finance") or {}
+
+    reference_months = finance.get(
+        "revenue_reference_months", 3
+    )
+
+    today = _today()
+
+    as_of = today.isoformat()
+
+    average_revenue = calculate_average_monthly_revenue(
+        source=source,
+        company=company,
+        today=today,
+        reference_months=reference_months,
+    )
+
+    liquid_funds = source.liquid_funds(
+        company=company,
+        as_of=as_of,
+    )
+
+    liabilities = source.open_purchase_liabilities(
+        company=company,
+        as_of=as_of,
+    )
+
+    commitments = source.unbilled_purchase_commitments(
+        company=company,
+        as_of=as_of,
+    )
+
+    additional_commitment = Decimal("0")
+    outgoing_payment = Decimal("0")
+    settled_liabilities = Decimal("0")
+
+    if doctype == "Purchase Order":
+
+        additional_commitment = purchase_order_commitment(
+            action,
+            commitments,
+        )
+
+    elif doctype == "Payment Entry":
+
+        outgoing_payment, settled_liabilities = (
+            payment_liquidity_effect(
+                action,
+                liabilities,
+            )
+        )
+
+    projected_liquidity = calculate_projected_liquidity(
+        liquid_funds=liquid_funds,
+        liabilities=liabilities,
+        commitments=commitments,
+        additional_commitment=additional_commitment,
+        outgoing_payment=outgoing_payment,
+        settled_liabilities=settled_liabilities,
+    )
+
+    facts["monthly_average_revenue"] = average_revenue
+
+    facts["projected_liquidity_after_action"] = (
+        projected_liquidity
+    )
+
+
+
+
+def load_business_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Load current facts required by business policies."""
+
+    args = _flat(action).get("args") or {}
+    doctype = args.get("doctype")
+
+    if doctype == "Purchase Order":
+
+        company = args.get("company")
+
+        if not company:
+            raise ValueError(
+                "Company is required for procurement checks."
+            )
+
+        month_start, month_end = _month_bounds(
+            _today()
+        )
+
+        facts["monthly_committed_amount"] = (
+            source.monthly_procurement_commitments(
+                company=company,
+                month_start=month_start,
+                month_end=month_end,
+                exclude_order=(
+                    action.get("args") or {}
+                ).get("name"),
+            )
+        )
 # ------------------------------------------------------------------ main
 
 def build(
@@ -230,6 +1100,7 @@ def build(
     state: dict[str, Any],
     cfg: dict[str, Any],
     source: Source | None = None,
+    business_cfg: dict[str, Any] | None = None,
 ) -> RuleContext:
     """Rule subject and rule data for one action (see module doc)."""
 
@@ -245,6 +1116,8 @@ def build(
 
     try:
         subject_action = action
+        # necessary so that business facts need to be loaded at submit 
+        checked_at_creation = False
 
         # Sending an e-mail: the draft, so the approval shows the whole e-mail.
         if action.get("tool") == "mail_send":
@@ -266,16 +1139,50 @@ def build(
             subject = rule_subject(apply_changes(doc, args.get("changes") or {}))
             subject_action = {**action, "args": {"doctype": args["doctype"], "data": subject}}
 
-        # Submit: load the document, so the rules see amount, supplier and prices.
-        elif _is_reference(args):
-            doc = source.get_doc(args["doctype"], args["name"])
-            if not isinstance(doc, dict):
-                raise LookupError(f"{args['doctype']} '{args['name']}' was not found.")
-            subject = rule_subject(doc)
-            if unchanged_since_create(state.get("step_results"), args["doctype"], args["name"], subject):
-                return RuleContext(action, facts, checked_at_creation=True)
-            subject_action = {**action, "args": {"doctype": args["doctype"], "data": subject}}
+            # Submit: load the document, so the rules see amount, supplier and prices.
+            '''
+            elif _is_reference(args):
+                doc = source.get_doc(args["doctype"], args["name"])
+                if not isinstance(doc, dict):
+                    raise LookupError(f"{args['doctype']} '{args['name']}' was not found.")
+                subject = rule_subject(doc)
+                if unchanged_since_create(state.get("step_results"), args["doctype"], args["name"], subject):
+                    return RuleContext(action, facts, checked_at_creation=True)
+                subject_action = {**action, "args": {"doctype": args["doctype"], "data": subject}}
+            '''
 
+        # New submit block, so business facts are checked 
+        elif _is_reference(args):
+
+            doc = source.get_doc(
+                args["doctype"],
+                args["name"]
+            )
+
+            if not isinstance(doc, dict):
+                raise LookupError(
+                    f"{args['doctype']} "
+                    f"'{args['name']}' was not found."
+                )
+
+            subject = rule_subject(doc)
+
+            checked_at_creation = unchanged_since_create(
+                state.get("step_results"),
+                args["doctype"],
+                args["name"],
+                subject,
+            )
+
+            subject_action = {
+                **action,
+                "args": {
+                    "doctype": args["doctype"],
+                    "name": args["name"],
+                    "data": subject,
+                },
+            }
+     
         flat = _flat(subject_action).get("args") or {}
 
         supplier = action_supplier(flat)
@@ -316,7 +1223,16 @@ def build(
             # 0 / missing = no price known -> no price comparison
             facts["last_prices"] = {c: float(r) for c, r in rates.items() if _number(r) and r > 0}
 
-        return RuleContext(subject_action, facts)
+        if business_cfg is not None:
+            load_business_facts(
+                action=subject_action,
+                facts=facts,
+                source=source,
+                business_cfg=business_cfg,
+            )
+
+        #return RuleContext(subject_action, facts)
+        return RuleContext( action=subject_action,  facts=facts, checked_at_creation=checked_at_creation )
 
     except Exception as exc:
         return RuleContext(action, facts, error=f"{type(exc).__name__}: {exc}")
