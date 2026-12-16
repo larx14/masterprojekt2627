@@ -2,11 +2,15 @@ from copy import deepcopy
 
 import pytest
 
+from unittest.mock import Mock
+ 
 from Agent.nodes import governance_gate_node as gate_node
+from Agent.nodes import executor_node
 from Governance import rule_context, decision_log
 from Governance.config import get_config
 from Governance.rule_context import StaticSource
 from policy.loader import PolicyConfigurationError
+from Agent.nodes.human_review_node import validate_answer
 
 
 @pytest.fixture
@@ -278,4 +282,220 @@ def test_business_gate_rechecks_unchanged_draft(
     )
 
     assert result["prepared_action"] == {}
+
+@pytest.fixture
+def execution_registry():
+
+    tool = Mock()
+
+    tool.invoke.return_value = {
+        "name": "SO-TEST-001",
+        "docstatus": 0,
+    }
+
+    return {
+        "erp_create": tool,
+    }
+
+def make_execution_state(
+    sales_state,
+    quantity,
+    authorization,
+):
+    state = deepcopy(sales_state)
+
+    action = {
+        "step_id": "step_1",
+        "tool": "erp_create",
+        "args": deepcopy(
+            state["candidates"][0]["args"]
+        ),
+    }
+
+    action["args"]["data"]["items"][0]["qty"] = quantity
+
+    state["plan_valid"] = True
+    state["plan"][0]["tool"] = "erp_create"
+    state["plan"][0]["status"] = "pending"
+    state["prepared_action"] = action
+    state["step_results"] = {}
+
+    state["available_tools"] = [
+        {
+            "name": "erp_create",
+            "risk": "draft",
+            "result_fields": {
+                "name": "str",
+                "docstatus": "int",
+            },
+        },
+    ]
+
+    state["status"] = (
+        "auto" if authorization == "auto"
+        else "approved"
+    )
+
+    state["governance"] = {
+        "decision": (
+            "auto" if authorization == "auto"
+            else "escalate"
+        ),
+        "human_action": authorization,
+        "proposal": deepcopy(action),
+        "final_action": deepcopy(action),
+        "rule_hits": [],
+        "options": [
+            {
+                "executable": True,
+                "action": deepcopy(action),
+            }
+        ],
+    }
+
+    return state
+
+@pytest.mark.parametrize(
+    "authorization",
+    ["auto", "approve", "select", "edit"],
+)
+def test_executor_blocks_business_rule_violation(
+    governance_config,
+    sales_source,
+    sales_state,
+    execution_registry,
+    monkeypatch,
+    authorization,
+):
+    monkeypatch.setattr(
+        executor_node,
+        "get_config",
+        lambda: governance_config,
+    )
+
+    state = make_execution_state(
+        sales_state,
+        quantity=801,
+        authorization=authorization,
+    )
+
+    result = executor_node.executor(
+        state,
+        registry=execution_registry,
+    )
+
+    assert result["status"] == "execution_blocked"
+
+    assert (
+        "daily_delivery_capacity_exceeded"
+        in result["execution_error"]
+    )
+
+    execution_registry[
+        "erp_create"
+    ].invoke.assert_not_called()
+
+def test_executor_allows_compliant_business_action(
+    governance_config,
+    sales_source,
+    sales_state,
+    execution_registry,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        executor_node,
+        "get_config",
+        lambda: governance_config,
+    )
+
+    state = make_execution_state(
+        sales_state,
+        quantity=800,
+        authorization="auto",
+    )
+
+    result = executor_node.executor(
+        state,
+        registry=execution_registry,
+    )
+
+    assert result["status"] == "execution_succeeded"
+
+    execution_registry[
+        "erp_create"
+    ].invoke.assert_called_once()
+
+def test_executor_rechecks_changed_business_facts(
+    governance_config,
+    sales_source,
+    sales_state,
+    execution_registry,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        executor_node,
+        "get_config",
+        lambda: governance_config,
+    )
+
+    state = make_execution_state(
+        sales_state,
+        quantity=800,
+        authorization="auto",
+    )
+
+    # Another sales order was registered in the meantime.
+    sales_source.sales_orders = [
+        {
+            "name": "SO-OTHER",
+            "company": "Test Company",
+            "docstatus": 1,
+            "status": "To Deliver and Bill",
+            "delivery_date": "2026-12-18",
+            "items": [
+                {
+                    "item_code": "FG-001",
+                    "qty": 1,
+                    "delivered_qty": 0,
+                    "conversion_factor": 1,
+                }
+            ],
+        }
+    ]
+
+    result = executor_node.executor(
+        state,
+        registry=execution_registry,
+    )
+
+    assert result["status"] == "execution_blocked"
+
+    execution_registry[
+        "erp_create"
+    ].invoke.assert_not_called()
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"action": "approve"},
+        {"action": "select", "index": 0},
+        {"action": "edit", "args": {}},
+    ],
+)
+def test_human_review_cannot_override_hard_rule(
+    answer,
+):
+    governance = {
+        "decision": "blocked",
+        "rule_hits": [
+            "daily_delivery_capacity_exceeded",
+        ],
+    }
+
+    error = validate_answer(
+        answer,
+        governance,
+    )
+
+    assert error is not None
 
