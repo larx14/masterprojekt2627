@@ -20,7 +20,11 @@ from Governance.sampling import distribution_by_model, sampling_mode, votes_by_m
 from Agent.draft_completion import complete_from_draft
 from Governance.policy import choose_for_l3, decide
 from Governance.risk import classify_risk
-from Governance.rules import check_rules, describe_hits, invoice_as_billed
+from Governance.rules import check_rules,  check_business_rules, describe_hits, invoice_as_billed
+from policy.loader import (
+    load_rules,
+    PolicyConfigurationError,
+)
 
 
 
@@ -115,13 +119,98 @@ def governance_gate(
 
     risk = classify_risk(tool_spec, representative.get("args", {}), cfg)
 
-    # Data for the hard rules from ERPNext (known supplier, last prices, the
+    """# Data for the hard rules from ERPNext (known supplier, last prices, the
     # document of a submit). Used here only, not written to state["facts"].
     rules_cfg = cfg.get("rules", {})
     ctx = rule_context.build(representative, risk, state, cfg)
     rule_hits = [] if ctx.checked_at_creation else check_rules(ctx.action, risk, ctx.facts, rules_cfg)
     if ctx.error and rules_cfg.get("fail_closed", True):
-        rule_hits.append("rule_data_unavailable")
+        rule_hits.append("rule_data_unavailable")""" 
+
+    rules_cfg = cfg.get("rules", {})
+
+    business_policy_enabled = (
+        cfg.get("business_policy_enabled", False)
+        and risk != "read"
+    )
+
+    if business_policy_enabled:
+
+        try:
+            business_cfg = load_rules()
+
+        except PolicyConfigurationError as exc:
+
+            ctx = rule_context.RuleContext(
+                action=representative,
+                error=str(exc),
+            )
+
+            rule_hits = ["business_policy_unavailable"]
+
+        else:
+
+            ctx = rule_context.build(
+                representative,
+                risk,
+                state,
+                cfg,
+                business_cfg=business_cfg,
+            )
+
+            if ctx.error:
+
+                rule_hits = ["business_rule_data_unavailable"]
+
+            else:
+
+                # Legacy rules may have been checked at creation.
+                rule_hits = (
+                    []
+                    if ctx.checked_at_creation
+                    else check_rules(
+                        ctx.action,
+                        risk,
+                        ctx.facts,
+                        rules_cfg,
+                    )
+                )
+
+                # Always evaluate dynamic business constraints.
+                rule_hits.extend(
+                    check_business_rules(
+                        action=ctx.action,
+                        risk=risk,
+                        facts=ctx.facts,
+                        cfg=business_cfg,
+                    )
+                )
+
+    else:
+
+        # Preserve the existing governance behaviour.
+        ctx = rule_context.build(
+            representative,
+            risk,
+            state,
+            cfg,
+        )
+
+        rule_hits = (
+            []
+            if ctx.checked_at_creation
+            else check_rules(
+                ctx.action,
+                risk,
+                ctx.facts,
+                rules_cfg,
+            )
+        )
+
+        if ctx.error and rules_cfg.get("fail_closed", True):
+            rule_hits.append("rule_data_unavailable")
+
+    
     # A step outside the process playbook (own solution for an exception,
     # Planner: off_playbook) is not tried and tested: a human approves it.
     if step.get("off_playbook") and risk != "read" and off_playbook_escalates(rules_cfg, level):
@@ -167,6 +256,10 @@ def governance_gate(
         }
         for i, c in enumerate(scored["clusters"][: int(cfg.get("max_options", 3))])
     ]
+    # Do not offer executable options for blocked actions.
+    if decision == "blocked":
+        options = []
+
 
     # Fingerprint per sample: which model proposed which variant (dashboard)
     keys = [fingerprint(c, cfg.get("ignore_fields", []), reference) for c in candidates]

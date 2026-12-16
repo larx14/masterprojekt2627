@@ -47,7 +47,7 @@ from Governance.rules import (
 # Fields of a loaded document the rules look at
 HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount", "customer",  "quotation_to", "party_name", 
                  "company", "transaction_date", "schedule_date", "currency", "conversion_rate", "payment_type",  "paid_from", "paid_to", "docstatus", "base_paid_amount",
-                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate","delivery_date",)
+                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate","delivery_date","base_grand_total",)
 ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", "total_weight", "delivery_date", "delivered_qty",) 
 REFERENCE_FIELDS = ("reference_doctype", "reference_name", "allocated_amount",)
 
@@ -1939,40 +1939,103 @@ def load_stock_coverage_facts(
 
 
 
-def load_business_facts(
+def load_procurement_budget_facts(
     action: dict[str, Any],
     facts: dict[str, Any],
     source: Source,
     business_cfg: dict[str, Any],
 ) -> None:
-    """Load current facts required by business policies."""
+    """Load current monthly procurement commitments."""
+
+    args = _flat(action).get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return
+
+    facts.pop("monthly_committed_amount", None)
+
+    company = args.get("company")
+
+    if not company:
+        raise ValueError(
+            "Company is required for procurement checks."
+        )
+
+    month_start, month_end = _month_bounds(
+        _today()
+    )
+
+    facts["monthly_committed_amount"] = (
+        source.monthly_procurement_commitments(
+            company=company,
+            month_start=month_start,
+            month_end=month_end,
+            exclude_order=(
+                action.get("args") or {}
+            ).get("name"),
+        )
+    )
+
+
+
+def load_business_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+    *,
+    risk: str,
+) -> None:
+    """Load all business facts relevant to the proposed action."""
 
     args = _flat(action).get("args") or {}
     doctype = args.get("doctype")
 
+    # Never reuse previously calculated business facts.
+    for key in (
+        "monthly_committed_amount",
+        "monthly_average_revenue",
+        "projected_liquidity_after_action",
+        "projected_outbound_delivery_weights_kg",
+        "packaging_units",
+        "projected_stock_coverage_days",
+    ):
+        facts.pop(key, None)
+
+    # Read-only actions do not require business rule checks.
+    if risk == "read":
+        return
+
     if doctype == "Purchase Order":
 
-        company = args.get("company")
-
-        if not company:
-            raise ValueError(
-                "Company is required for procurement checks."
-            )
-
-        month_start, month_end = _month_bounds(
-            _today()
+        load_procurement_budget_facts(
+            action, facts, source, business_cfg
         )
 
-        facts["monthly_committed_amount"] = (
-            source.monthly_procurement_commitments(
-                company=company,
-                month_start=month_start,
-                month_end=month_end,
-                exclude_order=(
-                    action.get("args") or {}
-                ).get("name"),
-            )
+        load_liquidity_facts(
+            action, facts, source, business_cfg
         )
+
+        load_packaging_facts(
+            action, facts, source, business_cfg
+        )
+
+        load_stock_coverage_facts(
+            action, facts, source, business_cfg
+        )
+
+    elif doctype == "Sales Order":
+
+        load_delivery_capacity_facts(
+            action, facts, source, business_cfg
+        )
+
+    elif doctype == "Payment Entry" and risk == "payment":
+
+        load_liquidity_facts(
+            action, facts, source, business_cfg
+        )
+
 # ------------------------------------------------------------------ main
 
 def build(
@@ -2110,6 +2173,7 @@ def build(
                 facts=facts,
                 source=source,
                 business_cfg=business_cfg,
+                risk=risk,
             )
 
         #return RuleContext(subject_action, facts)

@@ -153,6 +153,14 @@ def decide(
     if risk == "read":
         return "auto", "Read-only action.", threshold
 
+    # 4. Non-overridable business constraints.
+    if has_blocking_rule_hit(rule_hits):
+         return (
+              "blocked",
+              f"Business constraints violated: {', '.join(rule_hits)}.",
+             threshold,
+          )
+
     # 2. Adaptive sampling: disagreement -> sample more first.
     # Done on every level so calibration data is comparable.
     if conf < 1.0 and n < n_max:
@@ -177,13 +185,7 @@ def decide(
             threshold,
         )
 
-    # 4. Non-overridable business constraints.
-    if has_blocking_rule_hit(rule_hits):
-        return (
-            "blocked",
-            f"Business constraints violated: {', '.join(rule_hits)}.",
-            threshold,
-        )
+   
 
     # 5. Rules requiring human approval.
     if rule_hits:

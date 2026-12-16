@@ -302,7 +302,43 @@ def test_invalid_packaging_quantity(purchase_order):
     )
 
     assert result == "invalid_packaging_quantity"
+    
+@pytest.mark.parametrize(
+    "enforce_packaging_units, expected",
+    [
+        (True, "invalid_packaging_quantity"),
+        (False, None),
+    ],
+)
+def test_packaging_policy_configuration(
+    purchase_order,
+    enforce_packaging_units,
+    expected,
+):
+    purchase_order["args"]["items"][0]["qty"] = 80
 
+    facts = {
+        "packaging_units": {
+            "RM-001": 25,
+        }
+    }
+
+    cfg = {
+        "logistics": {
+            "procurement": {
+                "enforce_packaging_units": enforce_packaging_units,
+            }
+        }
+    }
+
+    result = rule_packaging_unit(
+        purchase_order,
+        "draft",
+        facts,
+        cfg,
+    )
+
+    assert result == expected
 
 # --------------------------------------------------
 # Inventory

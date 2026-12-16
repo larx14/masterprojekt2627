@@ -420,11 +420,11 @@ def rule_packaging_unit(action, risk, facts, cfg):
     if args.get("doctype") != "Purchase Order":
         return None
 
-    logistics = cfg.get("logistics") or {}
+    procurement = (cfg.get("logistics", {}).get("procurement", {}))
 
-    if not logistics.get("enforce_packaging_units", True):
+    if not procurement.get("enforce_packaging_units", True):
         return None
-
+    
     packaging_units = facts.get("packaging_units")
 
     if not isinstance(packaging_units, dict):
@@ -701,6 +701,8 @@ BLOCKING_RULE_HITS = frozenset({
     "delivery_capacity_data_unavailable",
     "packaging_data_unavailable",
     "stock_coverage_data_unavailable",
+    "business_policy_unavailable",
+    "business_rule_data_unavailable",
 })
 
 

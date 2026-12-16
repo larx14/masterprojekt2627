@@ -1,0 +1,281 @@
+from copy import deepcopy
+
+import pytest
+
+from Agent.nodes import governance_gate_node as gate_node
+from Governance import rule_context, decision_log
+from Governance.config import get_config
+from Governance.rule_context import StaticSource
+from policy.loader import PolicyConfigurationError
+
+
+@pytest.fixture
+def governance_config():
+    cfg = get_config()
+
+    cfg["business_policy_enabled"] = True
+
+    # Isolate the new business rules.
+    cfg["rules"] = {}
+
+    return cfg
+
+
+@pytest.fixture
+def sales_source(monkeypatch):
+
+    source = StaticSource(
+        sales_orders=[],
+        weights={
+            "FG-001": 1,
+        },
+    )
+
+    monkeypatch.setattr(
+        rule_context,
+        "_source",
+        source,
+    )
+
+    monkeypatch.setattr(
+        decision_log,
+        "write",
+        lambda record: "test-log-id",
+    )
+
+    return source
+
+
+@pytest.fixture
+def sales_state():
+
+    candidate = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Sales Order",
+            "data": {
+                "company": "Test Company",
+                "delivery_date": "2026-12-18",
+                "items": [
+                    {
+                        "item_code": "FG-001",
+                        "qty": 801,
+                        "conversion_factor": 1,
+                        "rate": 2,
+                    }
+                ],
+            },
+        },
+        "confidence": 0.99,
+    }
+
+    return {
+        "candidates": [
+            deepcopy(candidate) for _ in range(5)
+        ],
+        "autonomy_level": "L3",
+        "available_tools": [
+            {
+                "name": "erp_create",
+                "risk": "draft",
+            }
+        ],
+        "current_step": 0,
+        "plan": [
+            {
+                "id": "step_1",
+                "description": "Create a sales order.",
+            }
+        ],
+    }
+
+@pytest.mark.parametrize(
+    "level",
+    ["L1", "L2", "L3"],
+)
+def test_business_gate_blocks_hard_rule_violation(
+    governance_config,
+    sales_source,
+    sales_state,
+    level,
+):
+    sales_state["autonomy_level"] = level
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["status"] == "blocked"
+    assert result["prepared_action"] == {}
+
+    assert (
+        "daily_delivery_capacity_exceeded"
+        in result["governance"]["rule_hits"]
+    )
+
+    assert result["governance"]["options"] == []
+
+    assert (
+        gate_node.route_after_governance(result)
+        == "stop"
+    )
+
+
+def test_business_gate_allows_compliant_action(
+    governance_config,
+    sales_source,
+    sales_state,
+):
+    for candidate in sales_state["candidates"]:
+        candidate["args"]["data"]["items"][0][
+            "qty"
+        ] = 800
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["status"] == "auto"
+    assert result["prepared_action"]
+
+    assert result["governance"]["rule_hits"] == []
+
+    assert (
+        gate_node.route_after_governance(result)
+        == "execute"
+    )
+
+def test_business_gate_blocks_missing_data(
+    governance_config,
+    sales_source,
+    sales_state,
+):
+    sales_source.weights = {}
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["status"] == "blocked"
+    assert result["prepared_action"] == {}
+
+    assert (
+        "business_rule_data_unavailable"
+        in result["governance"]["rule_hits"]
+    )
+
+def test_business_gate_blocks_invalid_policy(
+    governance_config,
+    sales_source,
+    sales_state,
+    monkeypatch,
+):
+    def invalid_policy():
+        raise PolicyConfigurationError(
+            "Invalid policy configuration."
+        )
+
+    monkeypatch.setattr(
+        gate_node,
+        "load_rules",
+        invalid_policy,
+    )
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["status"] == "blocked"
+    assert result["prepared_action"] == {}
+
+    assert (
+        "business_policy_unavailable"
+        in result["governance"]["rule_hits"]
+    )
+
+def test_business_gate_preserves_legacy_behaviour(
+    governance_config,
+    sales_source,
+    sales_state,
+):
+    governance_config["business_policy_enabled"] = False
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["status"] == "auto"
+
+    assert "item_weights" not in sales_source.calls
+
+def test_business_gate_rechecks_unchanged_draft(
+    governance_config,
+    sales_source,
+    sales_state,
+):
+    document = deepcopy(
+        sales_state["candidates"][0]["args"]["data"]
+    )
+
+    document["name"] = "SO-TEST-001"
+    document["docstatus"] = 0
+
+    sales_source.documents[
+        ("Sales Order", "SO-TEST-001")
+    ] = document
+
+    sales_state["step_results"] = {
+        "previous_create": {
+            "status": "completed",
+            "result": {
+                "created": True,
+                "doctype": "Sales Order",
+                "name": "SO-TEST-001",
+                "data": deepcopy(document),
+            },
+        },
+    }
+
+    candidate = {
+        "tool": "erp_submit",
+        "args": {
+            "doctype": "Sales Order",
+            "name": "SO-TEST-001",
+        },
+        "confidence": 0.99,
+    }
+
+    sales_state["candidates"] = [
+        deepcopy(candidate) for _ in range(5)
+    ]
+
+    sales_state["available_tools"] = [
+        {
+            "name": "erp_submit",
+            "risk": "submit",
+        },
+    ]
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["governance"][
+        "rules_checked_at_creation"
+    ] is True
+
+    assert result["status"] == "blocked"
+
+    assert (
+        "daily_delivery_capacity_exceeded"
+        in result["governance"]["rule_hits"]
+    )
+
+    assert result["prepared_action"] == {}
+

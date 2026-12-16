@@ -31,8 +31,9 @@ supply:
     update_interval_days: 7
 
   max_stock_coverage_days:
-    flour: 30
-    yeast: 7
+    RM-001: 30
+    RM-002: 30
+    RM-004: 7
 
 finance:
   currency: EUR
