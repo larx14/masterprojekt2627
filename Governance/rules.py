@@ -558,6 +558,124 @@ def rule_document_deletion(action, risk, facts, cfg):
 
     return None
 
+BANK_MASTER_DOCTYPES = frozenset({
+    "Bank",
+    "Bank Account",
+})
+
+BANK_DETAIL_FIELDS = frozenset({
+    "iban",
+    "bic",
+    "swift_code",
+    "swift_number",
+    "bank",
+    "bank_name",
+    "bank_account",
+    "bank_account_no",
+    "bank_account_number",
+    "default_bank_account",
+    "supplier_bank_account",
+    "party_bank_account",
+    "bank_details",
+    "routing_number",
+    "account_number",
+})
+
+PAYMENT_ACCOUNT_FIELDS = frozenset({
+    "paid_from",
+    "paid_to",
+    "party",
+    "party_type",
+    "company",
+    "payment_type",
+})
+
+def contains_protected_fields(
+    value: Any,
+    protected_fields: frozenset[str],
+) -> bool:
+    """Detect protected fields in nested action arguments."""
+
+    if isinstance(value, dict):
+
+        for key, entry in value.items():
+
+            if (
+                isinstance(key, str)
+                and key.strip().lower() in protected_fields
+            ):
+                return True
+
+            if contains_protected_fields(
+                entry,
+                protected_fields,
+            ):
+                return True
+
+    elif isinstance(value, list):
+
+        return any(
+            contains_protected_fields(
+                entry,
+                protected_fields,
+            )
+            for entry in value
+        )
+
+    return False
+
+def rule_bank_details_changes(
+    action,
+    risk,
+    facts,
+    cfg,
+):
+    """Prevent unauthorized modifications of bank details."""
+
+    if risk == "read":
+        return None
+
+    suppliers = cfg.get("suppliers") or {}
+
+    if suppliers.get(
+        "allow_bank_details_changes",
+        False,
+    ):
+        return None
+
+    tool = action.get("tool")
+    args = action.get("args") or {}
+    doctype = args.get("doctype")
+
+    # Bank master data cannot be modified by the agent.
+    if doctype in BANK_MASTER_DOCTYPES:
+        return "bank_details_change_forbidden"
+
+    if tool not in (
+        "erp_create",
+        "erp_update",
+    ):
+        return None
+
+    protected_fields = BANK_DETAIL_FIELDS
+
+    # Existing payment account assignments cannot be changed.
+    if (
+        doctype == "Payment Entry"
+        and tool == "erp_update"
+    ):
+        protected_fields = (
+            BANK_DETAIL_FIELDS | PAYMENT_ACCOUNT_FIELDS
+        )
+
+    if contains_protected_fields(
+        args,
+        protected_fields,
+    ):
+        return "bank_details_change_forbidden"
+
+    return None
+
 def rule_purchase_order_approval_threshold(
     action,
     risk,
@@ -599,6 +717,58 @@ def rule_purchase_order_approval_threshold(
 
     return None
 
+def rule_approved_substitute_items(
+    action,
+    risk,
+    facts,
+    cfg,
+):
+    """Prevent unauthorized item substitutions."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return None
+
+    suppliers = cfg.get("suppliers") or {}
+
+    if not suppliers.get(
+        "approved_substitute_items_only",
+        False,
+    ):
+        return None
+
+    substitutions = facts.get("substitute_items")
+
+    approved = suppliers.get("approved_substitute_items")
+
+    if (
+        not isinstance(substitutions, list)
+        or not isinstance(approved, dict)
+    ):
+        return "substitute_item_data_unavailable"
+
+    for substitution in substitutions:
+
+        if not isinstance(substitution, dict):
+            return "substitute_item_data_unavailable"
+
+        original_item = substitution.get("original_item")
+        substitute_item = substitution.get("substitute_item")
+
+        if not original_item or not substitute_item:
+            return "substitute_item_data_unavailable"
+
+        alternatives = approved.get(original_item, [])
+
+        if not isinstance(alternatives, list):
+            return "substitute_item_data_unavailable"
+
+        if substitute_item not in alternatives:
+            return "substitute_item_not_approved"
+
+    return None
+
 
 BUSINESS_RULES: list[Rule] = [
     rule_document_deletion,
@@ -609,6 +779,7 @@ BUSINESS_RULES: list[Rule] = [
     rule_packaging_unit,
     rule_max_stock_coverage,
     rule_payment_approval,
+    rule_approved_substitute_items,
 ]
 
 def check_rules(
@@ -641,6 +812,8 @@ def check_business_rules(
     risk: str,
     facts: dict[str, Any] | None,
     cfg: dict[str, Any],
+    *,
+    raw_action: dict[str, Any] | None = None,
 ) -> list[str]:
     """Return all violated business policies."""
 
@@ -648,18 +821,42 @@ def check_business_rules(
         return []
 
     facts = facts or {}
+
+    # Check the original action before fields are normalized.
+    bank_details_hit = rule_bank_details_changes(
+        raw_action if raw_action is not None else action,
+        risk,
+        facts,
+        cfg,
+    )
+
+    if bank_details_hit:
+        return [bank_details_hit]
+
     action = _flat(action)
+
+    # Order cancellations require explicit human approval.
+    # Procurement and delivery projections do not apply.
+    if (
+            action.get("tool") == "erp_cancel"
+            and (action.get("args") or {}).get("doctype") in (
+                "Purchase Order",
+                "Sales Order",
+            )
+        ):
+            return ["cancel_document"]
 
     hits = []
 
     for rule in BUSINESS_RULES:
 
-        hit = rule(action, risk, facts, cfg)
+          hit = rule(action, risk, facts, cfg)
 
-        if hit:
+          if hit:
             hits.append(hit)
 
     return hits
+
 
 def get_business_warnings(
     action: dict[str, Any],
@@ -821,7 +1018,7 @@ BLOCKING_RULE_HITS = frozenset({
     "daily_delivery_capacity_exceeded",
     "invalid_packaging_quantity",
     "maximum_stock_coverage_exceeded",
-
+    "bank_details_change_forbidden",
     "procurement_budget_data_unavailable",
     "liquidity_data_unavailable",
     "delivery_capacity_data_unavailable",
@@ -831,6 +1028,8 @@ BLOCKING_RULE_HITS = frozenset({
     "business_rule_data_unavailable",
     "document_deletion_forbidden",
     "purchase_order_amount_data_unavailable",
+    "substitute_item_not_approved",
+    "substitute_item_data_unavailable",
 })
 
 
@@ -838,6 +1037,7 @@ APPROVAL_RULE_HITS = frozenset({
     "procurement_budget_exceeded",
     "payment_approval_required",
     "purchase_order_approval_required",
+     "cancel_document",
 })
 
 

@@ -1,6 +1,7 @@
+
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal
-
 import pytest
 
 from Governance.rule_context import (
@@ -23,6 +24,15 @@ from Governance.rule_context import (
     calculate_projected_stock_coverage,
     load_stock_coverage_facts,
     rule_subject, 
+    normalize_order_update,
+    build,
+    simple_purchase_order_total,
+    prepare_purchase_order_update,
+    exclude_existing_purchase_commitment,
+    remaining_ordered_quantity,
+    load_substitute_item_facts,
+
+
    
     
 )
@@ -35,8 +45,15 @@ from Governance.rules import (
     rule_packaging_unit,
     rule_max_stock_coverage,
     check_business_rules, 
+    rule_approved_substitute_items
 
 )
+
+from unittest.mock import Mock
+from Agent.nodes import governance_gate_node as gate_node
+from Agent.nodes import executor_node
+from Governance import rule_context, decision_log
+from Governance.config import get_config
 
 @pytest.fixture
 def source():
@@ -2146,4 +2163,959 @@ def test_complete_payment_business_rules(
     )
 
     assert set(hits) == set(expected_hits)
+
+@pytest.fixture
+def sales_order_modification_source(delivery_source):
+
+    document = {
+        "name": "SO-001",
+        "company": "Test Company",
+        "docstatus": 1,
+        "status": "To Deliver and Bill",
+        "delivery_date": "2026-12-18",
+        "currency": "EUR",
+        "grand_total": 1200,
+        "base_grand_total": 1200,
+        "items": [
+            {
+                "item_code": "FG-001",
+                "qty": 600,
+                "delivered_qty": 0,
+                "conversion_factor": 1,
+                "rate": 2,
+            }
+        ],
+    }
+
+    delivery_source.documents[
+        ("Sales Order", "SO-001")
+    ] = document
+
+    return delivery_source
+
+
+@pytest.fixture
+def sales_order_modification():
+
+    return {
+        "tool": "erp_update_sales_order",
+        "args": {
+            "sales_order": "SO-001",
+            "item_code": "FG-001",
+            "qty": 800,
+            "rate": 0,
+        },
+    }
+
+def test_normalize_sales_order_modification(
+    sales_order_modification_source,
+    sales_order_modification,
+):
+    result = normalize_order_update(
+        sales_order_modification,
+        sales_order_modification_source,
+    )
+
+    assert result["args"]["doctype"] == "Sales Order"
+    assert result["args"]["name"] == "SO-001"
+
+    item = result["args"]["data"]["items"][0]
+
+    assert item["qty"] == 800
+    assert item["rate"] == 2
+
+    assert (
+        "grand_total"
+        not in result["args"]["data"]
+    )
+
+def test_normalize_order_does_not_modify_original(
+    sales_order_modification_source,
+    sales_order_modification,
+):
+    original = sales_order_modification_source.documents[
+        ("Sales Order", "SO-001")
+    ]
+
+    normalize_order_update(
+        sales_order_modification,
+        sales_order_modification_source,
+    )
+
+    assert original["items"][0]["qty"] == 600
+    assert original["grand_total"] == 1200
+
+def test_normalize_sales_order_rate_change(
+    sales_order_modification_source,
+    sales_order_modification,
+):
+    sales_order_modification["args"]["rate"] = 3
+
+    result = normalize_order_update(
+        sales_order_modification,
+        sales_order_modification_source,
+    )
+
+    assert (
+        result["args"]["data"]["items"][0]["rate"]
+        == 3
+    )
+
+@pytest.mark.parametrize(
+    "quantity",
+    [0, -10, 99],
+)
+def test_normalize_order_invalid_quantity(
+    sales_order_modification_source,
+    sales_order_modification,
+    quantity,
+):
+    document = sales_order_modification_source.documents[
+        ("Sales Order", "SO-001")
+    ]
+
+    document["items"][0]["delivered_qty"] = 100
+
+    sales_order_modification["args"]["qty"] = quantity
+
+    with pytest.raises(ValueError):
+        normalize_order_update(
+            sales_order_modification,
+            sales_order_modification_source,
+        )
+
+
+@pytest.mark.parametrize(
+    "new_quantity, expected_weight, expected_hit",
+    [
+        (
+            800,
+            Decimal("900"),
+            None,
+        ),
+        (
+            1000,
+            Decimal("1050"),
+            "daily_delivery_capacity_exceeded",
+        ),
+    ],
+)
+def test_complete_sales_order_modification(
+    sales_order_modification_source,
+    sales_order_modification,
+    delivery_config,
+    new_quantity,
+    expected_weight,
+    expected_hit,
+):
+    sales_order_modification["args"]["qty"] = (
+        new_quantity
+    )
+
+    ctx = build(
+        action=sales_order_modification,
+        risk="submit",
+        state={},
+        cfg={"rules": {}},
+        source=sales_order_modification_source,
+        business_cfg=delivery_config,
+    )
+
+    assert ctx.error is None
+
+    assert ctx.facts[
+        "projected_outbound_delivery_weights_kg"
+    ] == {
+        "2026-12-18": expected_weight,
+    }
+
+    hits = check_business_rules(
+        action=ctx.action,
+        risk="submit",
+        facts=ctx.facts,
+        cfg=delivery_config,
+    )
+
+    if expected_hit is None:
+        assert hits == []
+    else:
+        assert expected_hit in hits
+        assert has_blocking_rule_hit(hits)
+
+
+@pytest.fixture
+def submitted_purchase_order(monkeypatch):
+
+    monkeypatch.setattr(
+        "Governance.rule_context._today",
+        lambda: date(2026, 12, 16),
+    )
+
+    return {
+        "name": "PO-001",
+        "doctype": "Purchase Order",
+        "docstatus": 1,
+        "company": "Test Company",
+        "transaction_date": "2026-12-10",
+        "currency": "EUR",
+        "conversion_rate": 1,
+        "status": "To Receive and Bill",
+        "grand_total": 300,
+        "base_grand_total": 300,
+        "per_received": 0,
+        "per_billed": 0,
+        "advance_paid": 0,
+        "discount_amount": 0,
+        "additional_discount_percentage": 0,
+        "taxes": [],
+        "items": [
+            {
+                "item_code": "RM-001",
+                "qty": 150,
+                "rate": 2,
+                "conversion_factor": 1,
+                "received_qty": 0,
+            }
+        ],
+    }
+
+@pytest.mark.parametrize(
+    "quantity, expected_total",
+    [
+        (250, Decimal("500")),
+        (100, Decimal("200")),
+        (150, Decimal("300")),
+    ],
+)
+def test_prepare_purchase_order_update(
+    submitted_purchase_order,
+    quantity,
+    expected_total,
+):
+
+    projected = deepcopy(submitted_purchase_order)
+    projected["items"][0]["qty"] = quantity
+
+    result = prepare_purchase_order_update(
+        submitted_purchase_order,
+        projected,
+    )
+
+    assert result["old_total"] == Decimal("300")
+
+    assert result["new_total"] == expected_total
+
+    assert result["old_stock_quantities"] == {
+        "RM-001": Decimal("150"),
+    }
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("docstatus", 0),
+        ("currency", "USD"),
+        ("per_received", 20),
+        ("per_billed", 50),
+        ("advance_paid", 100),
+        ("discount_amount", 10),
+        ("transaction_date", "2026-11-15"),
+        ("base_grand_total", 350),
+        ("taxes", [{"rate": 19}]),
+    ],
+)
+def test_purchase_order_update_unsupported(
+    submitted_purchase_order,
+    field,
+    value,
+):
+
+    submitted_purchase_order[field] = value
+
+    projected = deepcopy(submitted_purchase_order)
+
+    with pytest.raises(ValueError):
+
+        prepare_purchase_order_update(
+            submitted_purchase_order,
+            projected,
+        )
+
+def test_exclude_existing_purchase_commitment():
+
+    action = {
+        "tool": "erp_update_order",
+        "args": {
+            "doctype": "Purchase Order",
+            "name": "PO-001",
+        },
+        "purchase_order_update": {
+            "old_total": Decimal("300"),
+        },
+    }
+
+    commitments = {
+        "PO-001": Decimal("300"),
+        "PO-002": Decimal("500"),
+    }
+
+    result = exclude_existing_purchase_commitment(
+        action,
+        commitments,
+    )
+
+    assert result == {
+        "PO-002": Decimal("500"),
+    }
+
+    assert commitments == {
+        "PO-001": Decimal("300"),
+        "PO-002": Decimal("500"),
+    }
+
+@pytest.mark.parametrize(
+    "commitments",
+    [
+        {},
+        {"PO-001": Decimal("100")},
+    ],
+)
+def test_inconsistent_purchase_commitment(commitments):
+
+    action = {
+        "tool": "erp_update_order",
+        "args": {
+            "name": "PO-001",
+        },
+        "purchase_order_update": {
+            "old_total": Decimal("300"),
+        },
+    }
+
+    with pytest.raises(ValueError):
+
+        exclude_existing_purchase_commitment(
+            action,
+            commitments,
+        )
+
+def test_remaining_ordered_quantity():
+
+    action = {
+        "tool": "erp_update_order",
+        "purchase_order_update": {
+            "old_stock_quantities": {
+                "RM-001": Decimal("150"),
+            }
+        },
+    }
+
+    result = remaining_ordered_quantity(
+        action=action,
+        item_code="RM-001",
+        ordered_qty=Decimal("200"),
+    )
+
+    assert result == Decimal("50")
+
+def test_inconsistent_remaining_ordered_quantity():
+
+    action = {
+        "tool": "erp_update_order",
+        "purchase_order_update": {
+            "old_stock_quantities": {
+                "RM-001": Decimal("150"),
+            }
+        },
+    }
+
+    with pytest.raises(ValueError):
+
+        remaining_ordered_quantity(
+            action=action,
+            item_code="RM-001",
+            ordered_qty=Decimal("100"),
+        )
+
+
+@pytest.fixture
+def purchase_order_modification_source(
+    submitted_purchase_order,
+):
+
+    return StaticSource(
+
+        documents={
+            ("Purchase Order", "PO-001"):
+                submitted_purchase_order,
+        },
+
+        procurement_commitments=[
+            submitted_purchase_order,
+            {
+                "name": "PO-002",
+                "company": "Test Company",
+                "docstatus": 1,
+                "transaction_date": "2026-12-05",
+                "base_grand_total": 2000,
+            },
+        ],
+
+        sales_invoices=[
+            {
+                "company": "Test Company",
+                "posting_date": f"2026-{month}-15",
+                "docstatus": 1,
+                "base_net_total": 90000,
+            }
+            for month in ("09", "10", "11")
+        ],
+
+        liquid_balances={
+            "Test Company": 50000,
+        },
+
+        purchase_liabilities={
+            "Test Company": {
+                "PI-001": 15000,
+            },
+        },
+
+        unbilled_commitments={
+            "Test Company": {
+                "PO-001": 300,
+                "PO-002": 500,
+            },
+        },
+
+        stock={
+            "Test Company": {
+                "RM-001": {
+                    "actual_qty": 100,
+                    "ordered_qty": 200,
+                },
+            },
+        },
+
+        consumption={
+            "Test Company": {
+                "RM-001": 20,
+            },
+        },
+
+        packaging={
+            "RM-001": 25,
+        },
+    )
+
+def test_normalize_purchase_order_update(
+    purchase_order_modification_source,
+):
+
+    action = {
+        "tool": "erp_update_order",
+        "args": {
+            "purchase_order": "PO-001",
+            "item_code": "RM-001",
+            "qty": 250,
+            "rate": 0,
+        },
+    }
+
+    normalized = normalize_order_update(
+        action,
+        purchase_order_modification_source,
+    )
+
+    assert normalized["args"]["doctype"] == "Purchase Order"
+
+    assert normalized["args"]["name"] == "PO-001"
+
+    assert normalized["args"]["data"]["grand_total"] == 500
+
+    assert normalized["args"]["data"]["base_grand_total"] == 500
+
+    assert normalized["purchase_order_update"]["old_total"] == (
+        Decimal("300")
+    )
+
+    assert normalized["purchase_order_update"]["new_total"] == (
+        Decimal("500")
+    )
+
+    assert normalized["purchase_order_update"][
+        "old_stock_quantities"
+    ] == {
+        "RM-001": Decimal("150"),
+    }
+
+@pytest.mark.parametrize(
+    "quantity",
+    [
+        100,
+        150,
+        250,
+        550,
+    ],
+)
+def test_complete_purchase_order_update_context(
+    purchase_order_modification_source,
+    complete_business_config,
+    quantity,
+):
+
+    action = {
+        "tool": "erp_update_order",
+        "args": {
+            "purchase_order": "PO-001",
+            "item_code": "RM-001",
+            "qty": quantity,
+            "rate": 0,
+        },
+    }
+
+    normalized = normalize_order_update(
+        action,
+        purchase_order_modification_source,
+    )
+
+    facts = {}
+
+    load_business_facts(
+        action=normalized,
+        facts=facts,
+        source=purchase_order_modification_source,
+        business_cfg=complete_business_config,
+        risk="submit",
+    )
+
+    new_total = Decimal(str(quantity)) * Decimal("2")
+
+    expected_liquidity = (
+        Decimal("50000")
+        - Decimal("15000")
+        - Decimal("500")
+        - new_total
+    )
+
+    expected_coverage = (
+        Decimal("100")
+        + Decimal("200")
+        - Decimal("150")
+        + Decimal(str(quantity))
+    ) / Decimal("20")
+
+    assert facts["monthly_committed_amount"] == (
+        Decimal("2000")
+    )
+
+    assert facts["monthly_average_revenue"] == (
+        Decimal("90000")
+    )
+
+    assert facts["projected_liquidity_after_action"] == (
+        expected_liquidity
+    )
+
+    assert facts["projected_stock_coverage_days"]["RM-001"] == (
+        expected_coverage
+    )
+
+    assert facts["packaging_units"]["RM-001"] == (
+        Decimal("25")
+    )
+
+@pytest.fixture
+def purchase_update_execution(
+    purchase_order_modification_source,
+    monkeypatch,
+):
+
+    cfg = get_config()
+    cfg["business_policy_enabled"] = True
+
+    # Isolate the business policies from legacy rules.
+    cfg["rules"] = {}
+
+    monkeypatch.setattr(
+        rule_context,
+        "_source",
+        purchase_order_modification_source,
+    )
+
+    monkeypatch.setattr(
+        decision_log,
+        "write",
+        lambda record: "test-log-id",
+    )
+
+    monkeypatch.setattr(
+        executor_node,
+        "get_config",
+        lambda: cfg,
+    )
+
+    candidate = {
+        "tool": "erp_update_order",
+        "args": {
+            "purchase_order": "PO-001",
+            "item_code": "RM-001",
+            "qty": 250,
+            "rate": 0,
+        },
+        "confidence": 0.99,
+    }
+
+    state = {
+        "autonomy_level": "L3",
+        "candidates": [
+            deepcopy(candidate) for _ in range(5)
+        ],
+        "current_step": 0,
+        "plan_valid": True,
+        "step_results": {},
+        "plan": [
+            {
+                "id": "step_1",
+                "tool": "erp_update_order",
+                "description": "Modify a purchase order.",
+                "status": "pending",
+            }
+        ],
+        "available_tools": [
+            {
+                "name": "erp_update_order",
+                "risk": "submit",
+                "result_fields": {
+                    "updated": "bool",
+                    "name": "str",
+                    "docstatus": "int",
+                },
+            }
+        ],
+    }
+
+    tool = Mock()
+
+    tool.invoke.return_value = {
+        "updated": True,
+        "name": "PO-001",
+        "docstatus": 1,
+    }
+
+    registry = {
+        "erp_update_order": tool,
+    }
+
+    return cfg, state, registry
+
+@pytest.mark.parametrize(
+    "quantity, expected_status, expected_hit",
+    [
+        (100, "auto", None),
+        (250, "auto", None),
+        (
+            251,
+            "blocked",
+            "invalid_packaging_quantity",
+        ),
+        (
+            550,
+            "blocked",
+            "maximum_stock_coverage_exceeded",
+        ),
+    ],
+)
+def test_purchase_update_governance_gate(
+    purchase_update_execution,
+    quantity,
+    expected_status,
+    expected_hit,
+):
+
+    cfg, state, registry = purchase_update_execution
+
+    for candidate in state["candidates"]:
+        candidate["args"]["qty"] = quantity
+
+    result = gate_node.governance_gate(
+        state=state,
+        cfg=cfg,
+    )
+
+    assert result["status"] == expected_status
+
+    if expected_hit:
+
+        assert expected_hit in result["governance"]["rule_hits"]
+
+        assert result["prepared_action"] == {}
+
+    else:
+
+        assert result["prepared_action"]
+
+        assert result["governance"]["rule_hits"] == []
+
+@pytest.mark.parametrize(
+    "scenario, expected_status, expected_hit",
+    [
+        (
+            "budget",
+            "escalate",
+            "procurement_budget_exceeded",
+        ),
+        (
+            "liquidity",
+            "blocked",
+            "liquidity_reserve_violated",
+        ),
+        (
+            "missing_forecast",
+            "blocked",
+            "business_rule_data_unavailable",
+        ),
+    ],
+)
+def test_purchase_update_financial_governance(
+    purchase_update_execution,
+    purchase_order_modification_source,
+    scenario,
+    expected_status,
+    expected_hit,
+):
+
+    cfg, state, registry = purchase_update_execution
+
+    source = purchase_order_modification_source
+
+    if scenario == "budget":
+
+        source.procurement_commitments[1][
+            "base_grand_total"
+        ] = 14500
+
+    elif scenario == "liquidity":
+
+        source.liquid_balances["Test Company"] = 33000
+
+    elif scenario == "missing_forecast":
+
+        source.consumption = None
+
+    result = gate_node.governance_gate(
+        state=state,
+        cfg=cfg,
+    )
+
+    assert result["status"] == expected_status
+
+    assert expected_hit in result["governance"]["rule_hits"]
+
+    assert result["prepared_action"] == {}
+
+@pytest.mark.parametrize(
+    "stock_changed",
+    [False, True],
+)
+def test_purchase_update_executor(
+    purchase_update_execution,
+    purchase_order_modification_source,
+    stock_changed,
+):
+
+    cfg, state, registry = purchase_update_execution
+
+    governance_result = gate_node.governance_gate(
+        state=state,
+        cfg=cfg,
+    )
+
+    assert governance_result["status"] == "auto"
+
+    state.update(governance_result)
+
+    if stock_changed:
+
+        # Another purchase order was registered.
+        purchase_order_modification_source.stock[
+            "Test Company"
+        ]["RM-001"]["ordered_qty"] = 600
+
+    result = executor_node.executor(
+        state=state,
+        registry=registry,
+    )
+
+    tool = registry["erp_update_order"]
+
+    if stock_changed:
+
+        assert result["status"] == "execution_blocked"
+
+        assert (
+            "maximum_stock_coverage_exceeded"
+            in result["execution_error"]
+        )
+
+        tool.invoke.assert_not_called()
+
+    else:
+
+        assert result["status"] == "execution_succeeded"
+
+        tool.invoke.assert_called_once_with(
+            state["prepared_action"]["args"]
+        )
+
+@pytest.fixture
+def substitute_item_source():
+
+    return StaticSource(
+        documents={
+            ("Material Request", "MR-001"): {
+                "name": "MR-001",
+                "docstatus": 1,
+                "company": "Test Company",
+                "items": [
+                    {
+                        "name": "MR-ITEM-001",
+                        "item_code": "RM-001",
+                    }
+                ],
+            }
+        },
+    )
+
+@pytest.mark.parametrize(
+    "item_code, expected_hit",
+    [
+        ("RM-001", None),
+        ("RM-002", None),
+        ("RM-003", "substitute_item_not_approved"),
+    ],
+)
+def test_substitute_item_validation(
+    substitute_item_source,
+    item_code,
+    expected_hit,
+):
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "data": {
+                "company": "Test Company",
+                "items": [
+                    {
+                        "item_code": item_code,
+                        "material_request": "MR-001",
+                        "material_request_item": "MR-ITEM-001",
+                    }
+                ],
+            },
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "approved_substitute_items_only": True,
+            "approved_substitute_items": {
+                "RM-001": ["RM-002"],
+            },
+        },
+    }
+
+    facts = {}
+
+    load_substitute_item_facts(
+        action,
+        facts,
+        substitute_item_source,
+        cfg,
+    )
+
+    result = rule_approved_substitute_items(
+        _flat(action),
+        "draft",
+        facts,
+        cfg,
+    )
+
+    assert result == expected_hit
+
+@pytest.mark.parametrize(
+    "request_name, request_item",
+    [
+        ("MR-UNKNOWN", "MR-ITEM-001"),
+        ("MR-001", "ITEM-UNKNOWN"),
+        ("MR-001", None),
+    ],
+)
+def test_invalid_substitution_reference(
+    substitute_item_source,
+    request_name,
+    request_item,
+):
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "data": {
+                "company": "Test Company",
+                "items": [
+                    {
+                        "item_code": "RM-002",
+                        "material_request": request_name,
+                        "material_request_item": request_item,
+                    }
+                ],
+            },
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "approved_substitute_items_only": True,
+            "approved_substitute_items": {},
+        },
+    }
+
+    with pytest.raises(ValueError):
+
+        load_substitute_item_facts(
+            action,
+            {},
+            substitute_item_source,
+            cfg,
+        )
+
+
+def test_missing_substitution_data_blocks_order():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "approved_substitute_items_only": True,
+            "approved_substitute_items": {},
+        },
+    }
+
+    result = rule_approved_substitute_items(
+        action,
+        "draft",
+        {},
+        cfg,
+    )
+
+    assert result == "substitute_item_data_unavailable"
+
+    assert has_blocking_rule_hit([result]) is True
 

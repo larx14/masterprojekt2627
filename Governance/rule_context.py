@@ -48,7 +48,8 @@ from Governance.rules import (
 HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount", "customer",  "quotation_to", "party_name", 
                  "company", "transaction_date", "schedule_date", "currency", "conversion_rate", "payment_type",  "paid_from", "paid_to", "docstatus", "base_paid_amount",
                  "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate","delivery_date","base_grand_total",)
-ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", "total_weight", "delivery_date", "delivered_qty",) 
+ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", 
+               "total_weight", "delivery_date", "delivered_qty", "material_request", "material_request_item",) 
 REFERENCE_FIELDS = ("reference_doctype", "reference_name", "allocated_amount",)
 
 
@@ -1382,6 +1383,41 @@ def payment_liquidity_effect(
 
     return outgoing_payment, settled_liabilities
 
+def exclude_existing_purchase_commitment(
+    action: dict[str, Any],
+    commitments: dict[str, Decimal],
+) -> dict[str, Decimal]:
+    """Remove the commitment replaced by a purchase order update."""
+
+    metadata = action.get("purchase_order_update")
+
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            "Missing validated purchase order update data."
+        )
+
+    name = (action.get("args") or {}).get("name")
+
+    if not name or name not in commitments:
+        raise ValueError(
+            "Existing purchase commitment could not be found."
+        )
+
+    old_total = _required_decimal(
+        metadata.get("old_total")
+    )
+
+    if commitments[name] != old_total:
+        raise ValueError(
+            "Existing purchase commitment does not match "
+            "the original purchase order."
+        )
+
+    result = dict(commitments)
+    del result[name]
+
+    return result
+
 def load_liquidity_facts(
     action: dict[str, Any],
     facts: dict[str, Any],
@@ -1445,6 +1481,13 @@ def load_liquidity_facts(
     settled_liabilities = Decimal("0")
 
     if doctype == "Purchase Order":
+
+        if action.get("tool") == "erp_update_order":
+
+            commitments = exclude_existing_purchase_commitment(
+                action,
+                commitments,
+            )
 
         additional_commitment = purchase_order_commitment(
             action,
@@ -1852,6 +1895,45 @@ def calculate_projected_stock_coverage(
 
     return projected_stock / daily_consumption
 
+def remaining_ordered_quantity(
+    action: dict[str, Any],
+    item_code: str,
+    ordered_qty: Decimal,
+) -> Decimal:
+    """Exclude the original quantity of an updated purchase order."""
+
+    if action.get("tool") != "erp_update_order":
+        return ordered_qty
+
+    metadata = action.get("purchase_order_update")
+
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            "Missing validated purchase order update data."
+        )
+
+    old_quantities = metadata.get("old_stock_quantities")
+
+    if (
+        not isinstance(old_quantities, dict)
+        or item_code not in old_quantities
+    ):
+        raise ValueError(
+            f"Missing original purchase quantity for {item_code}."
+        )
+
+    old_qty = _required_decimal(
+        old_quantities[item_code]
+    )
+
+    if old_qty < 0 or old_qty > ordered_qty:
+        raise ValueError(
+            f"Inconsistent ordered quantity for {item_code}."
+        )
+
+    return ordered_qty - old_qty
+
+
 def load_stock_coverage_facts(
     action: dict[str, Any],
     facts: dict[str, Any],
@@ -1873,6 +1955,7 @@ def load_stock_coverage_facts(
     if action.get("tool") not in (
         "erp_create",
         "erp_submit",
+        "erp_update_order",
     ):
         raise ValueError(
             "Stock coverage calculation for purchase order "
@@ -1926,10 +2009,16 @@ def load_stock_coverage_facts(
 
         item_stock = stock[code]
 
+        ordered_qty = remaining_ordered_quantity(
+            action=action,
+            item_code=code,
+            ordered_qty=item_stock["ordered_qty"],
+        )
+
         coverage[code] = (
             calculate_projected_stock_coverage(
                 actual_qty=item_stock["actual_qty"],
-                ordered_qty=item_stock["ordered_qty"],
+                ordered_qty=ordered_qty,
                 new_qty=quantities[code],
                 daily_consumption=forecasts[code],
             )
@@ -1976,6 +2065,88 @@ def load_procurement_budget_facts(
         )
     )
 
+def load_substitute_item_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Identify substitutions using linked material request items."""
+
+    facts.pop("substitute_items", None)
+
+    suppliers = business_cfg.get("suppliers") or {}
+
+    if not suppliers.get(
+        "approved_substitute_items_only",
+        False,
+    ):
+        return
+
+    args = _flat(action).get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return
+
+    substitutions = []
+
+    for item in args.get("items") or []:
+
+        request_name = item.get("material_request")
+        request_item = item.get("material_request_item")
+
+        # An independent order has no material request reference.
+        if not request_name and not request_item:
+            continue
+
+        if not request_name or not request_item:
+            raise ValueError(
+                "Incomplete material request reference."
+            )
+
+        request = source.get_doc(
+            "Material Request",
+            request_name,
+        )
+
+        if (
+            not isinstance(request, dict)
+            or request.get("name") != request_name
+            or request.get("docstatus") != 1
+            or request.get("company") != args.get("company")
+        ):
+            raise ValueError(
+                "Invalid material request reference."
+            )
+
+        matching_items = [
+            row
+            for row in request.get("items") or []
+            if row.get("name") == request_item
+        ]
+
+        if len(matching_items) != 1:
+            raise ValueError(
+                "Original material request item not found."
+            )
+
+        original_item = matching_items[0].get("item_code")
+        proposed_item = item.get("item_code")
+
+        if not original_item or not proposed_item:
+            raise ValueError(
+                "Missing item code for substitution check."
+            )
+
+        if original_item != proposed_item:
+
+            substitutions.append({
+                "original_item": original_item,
+                "substitute_item": proposed_item,
+            })
+
+    facts["substitute_items"] = substitutions
+
 
 
 def load_business_facts(
@@ -1999,6 +2170,7 @@ def load_business_facts(
         "projected_outbound_delivery_weights_kg",
         "packaging_units",
         "projected_stock_coverage_days",
+        "substitute_items",
     ):
         facts.pop(key, None)
 
@@ -2007,6 +2179,13 @@ def load_business_facts(
         return
 
     if doctype == "Purchase Order":
+
+        load_substitute_item_facts(
+            action,
+            facts,
+            source,
+            business_cfg,
+        )
 
         load_procurement_budget_facts(
             action, facts, source, business_cfg
@@ -2036,6 +2215,286 @@ def load_business_facts(
             action, facts, source, business_cfg
         )
 
+
+def simple_purchase_order_total(
+    order: dict[str, Any],
+) -> Decimal:
+    """Calculate the total of a simple purchase order."""
+
+    total = Decimal("0")
+
+    items = order.get("items")
+
+    if not isinstance(items, list) or not items:
+        raise ValueError("Purchase order contains no items.")
+
+    for item in items:
+
+        qty = _required_decimal(item.get("qty"))
+        rate = _required_decimal(item.get("rate"))
+
+        if qty <= 0 or rate < 0:
+            raise ValueError(
+                "Invalid purchase order quantity or rate."
+            )
+
+        amount = qty * rate
+
+        if amount != amount.quantize(Decimal("0.01")):
+            raise ValueError(
+                "Purchase order requires unsupported rounding."
+            )
+
+        total += amount
+
+    return total
+
+def prepare_purchase_order_update(
+    original: dict[str, Any],
+    projected: dict[str, Any],
+) -> dict[str, Any]:
+    """Prepare a validated projection of a purchase order update."""
+
+    if original.get("docstatus") != 1:
+        raise ValueError(
+            "Only submitted purchase order updates are supported."
+        )
+
+    if original.get("currency") != "EUR":
+        raise ValueError(
+            "Only EUR purchase orders are supported."
+        )
+
+    if _required_decimal(
+        original.get("conversion_rate")
+    ) != Decimal("1"):
+        raise ValueError(
+            "Unsupported currency conversion."
+        )
+
+    month_start, month_end = _month_bounds(_today())
+
+    transaction_date = original.get("transaction_date")
+
+    if (
+        not isinstance(transaction_date, str)
+        or not month_start <= transaction_date < month_end
+    ):
+        raise ValueError(
+            "Only current-month purchase order updates are supported."
+        )
+
+    for field in (
+        "per_received",
+        "per_billed",
+        "advance_paid",
+    ):
+        if _required_decimal(
+            original.get(field)
+        ) != Decimal("0"):
+            raise ValueError(
+                f"Purchase order update with {field} "
+                "is not supported."
+            )
+
+    if original.get("taxes") != []:
+        raise ValueError(
+            "Purchase order updates with taxes are not supported."
+        )
+
+    for field in (
+        "discount_amount",
+        "additional_discount_percentage",
+    ):
+        if _required_decimal(
+            original.get(field, 0)
+        ) != Decimal("0"):
+            raise ValueError(
+                "Discounted purchase orders are not supported."
+            )
+
+    for item in original.get("items") or []:
+
+        if _required_decimal(
+            item.get("received_qty")
+        ) != Decimal("0"):
+            raise ValueError(
+                "Partially received purchase orders "
+                "are not supported."
+            )
+
+    old_total = simple_purchase_order_total(original)
+    new_total = simple_purchase_order_total(projected)
+
+    if (
+        old_total
+        != _required_decimal(original.get("base_grand_total"))
+        or old_total
+        != _required_decimal(original.get("grand_total"))
+    ):
+        raise ValueError(
+            "Original purchase order total cannot be reproduced."
+        )
+
+    return {
+        "old_total": old_total,
+        "new_total": new_total,
+        "old_stock_quantities":
+            purchase_order_stock_quantities(original),
+    }
+
+def normalize_order_update(
+    action: dict[str, Any],
+    source: Source,
+) -> dict[str, Any]:
+    """Build the projected document for an order modification."""
+
+    from Agent.tools.order_tools import (
+        ORDER_TYPES,
+        CLOSED_STATUSES,
+    )
+
+    from Agent.tools.change_tools import TOTAL_FIELDS
+
+    tool = action.get("tool")
+    args = action.get("args") or {}
+
+    if tool == "erp_update_order":
+        doctype = "Purchase Order"
+        document_name = args.get("purchase_order")
+
+    elif tool == "erp_update_sales_order":
+        doctype = "Sales Order"
+        document_name = args.get("sales_order")
+
+    else:
+        raise ValueError(
+            f"Unsupported order modification tool: {tool}."
+        )
+
+    item_code = args.get("item_code")
+
+    if not document_name or not item_code:
+        raise ValueError(
+            "Order name and item code are required."
+        )
+
+    qty = _required_decimal(args.get("qty"))
+    rate = _required_decimal(args.get("rate", 0))
+
+    if qty <= 0:
+        raise ValueError(
+            "Order quantity must be greater than zero."
+        )
+
+    if rate < 0:
+        raise ValueError(
+            "Order rate cannot be negative."
+        )
+
+    # Load the existing document.
+    document = source.get_doc(
+        doctype,
+        document_name,
+    )
+
+    if (
+        not isinstance(document, dict)
+        or document.get("name") != document_name
+    ):
+        raise LookupError(
+            f"{doctype} {document_name} was not found."
+        )
+
+    if (
+        document.get("docstatus") not in (0, 1)
+        or document.get("status") in CLOSED_STATUSES
+    ):
+        raise ValueError(
+            f"{doctype} {document_name} cannot be modified."
+        )
+
+    # Never modify the original document.
+    projected = deepcopy(document)
+
+    matching_items = [
+        item
+        for item in projected.get("items") or []
+        if item.get("item_code") == item_code
+    ]
+
+    if len(matching_items) != 1:
+        raise ValueError(
+            f"Expected exactly one order line for {item_code}."
+        )
+
+    line = matching_items[0]
+
+    done_field = ORDER_TYPES[doctype]["done"]
+
+    completed_qty = _required_decimal(
+        line.get(done_field, 0)
+    )
+
+    if completed_qty < 0:
+        raise ValueError(
+            "Previously completed quantity is invalid."
+        )
+
+    if qty < completed_qty:
+        raise ValueError(
+            f"New quantity cannot be below {completed_qty} "
+            f"already received or delivered."
+        )
+
+    current_rate = _required_decimal(
+        line.get("rate")
+    )
+
+    if current_rate < 0:
+        raise ValueError(
+            "Current order rate is invalid."
+        )
+
+    # A rate of zero means keeping the previous rate.
+    new_rate = current_rate if rate == 0 else rate
+
+    line["qty"] = float(qty)
+    line["rate"] = float(new_rate)
+
+    # Old amounts are no longer valid.
+    line.pop("amount", None)
+    line.pop("base_amount", None)
+
+    for field in TOTAL_FIELDS:
+        projected.pop(field, None)
+    normalized = {
+    "tool": tool,
+    "args": {
+        "doctype": doctype,
+        "name": document_name,
+        "data": rule_subject(projected),
+    },
+}
+
+    if doctype == "Purchase Order":
+
+        update = prepare_purchase_order_update(
+            original=document,
+            projected=projected,
+        )
+
+        normalized["purchase_order_update"] = update
+
+        normalized["args"]["data"]["grand_total"] = float(
+            update["new_total"]
+        )
+
+        normalized["args"]["data"]["base_grand_total"] = float(
+            update["new_total"]
+        )
+
+    return normalized
 # ------------------------------------------------------------------ main
 
 def build(
@@ -2074,8 +2533,23 @@ def build(
         if action.get("tool") in ("erp_cancel", "erp_delete"):
             return RuleContext(action, facts)
 
-        # Change a draft: the rules check the document WITH the changes.
-        if action.get("tool") == "erp_update":
+
+        # Normalize modifications of existing orders.
+        if (
+            business_cfg is not None
+            and action.get("tool") in (
+                "erp_update_sales_order",
+                "erp_update_order",
+            )
+        ):
+            subject_action = normalize_order_update(
+                action,
+                source,
+            )
+
+
+        # Change a draft: the rules check the document WITH the changes. -> cahnged if to elif
+        elif action.get("tool") == "erp_update":
             from Agent.tools.change_tools import apply_changes
             doc = source.get_doc(args.get("doctype"), args.get("name"))
             if not isinstance(doc, dict):

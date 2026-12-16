@@ -499,3 +499,155 @@ def test_human_review_cannot_override_hard_rule(
 
     assert error is not None
 
+@pytest.mark.parametrize(
+    "doctype",
+    [
+        "Purchase Order",
+        "Sales Order",
+    ],
+)
+def test_order_cancellation_gate(
+    governance_config,
+    sales_source,
+    sales_state,
+    doctype,
+):
+
+    candidate = {
+        "tool": "erp_cancel",
+        "args": {
+            "doctype": doctype,
+            "name": "ORDER-001",
+            "reason": "Order is no longer required.",
+        },
+        "confidence": 0.99,
+    }
+
+    sales_state["candidates"] = [
+        deepcopy(candidate) for _ in range(5)
+    ]
+
+    sales_state["available_tools"] = [
+        {
+            "name": "erp_cancel",
+            "risk": "submit",
+        }
+    ]
+
+    sales_state["autonomy_level"] = "L3"
+
+    result = gate_node.governance_gate(
+        state=sales_state,
+        cfg=governance_config,
+    )
+
+    assert result["status"] == "escalate"
+
+    assert result["governance"]["rule_hits"] == [
+        "cancel_document",
+    ]
+
+    assert result["prepared_action"] == {}
+
+    assert (
+        gate_node.route_after_governance(result)
+        == "review"
+    )
+
+@pytest.mark.parametrize(
+    "approved",
+    [False, True],
+)
+def test_order_cancellation_executor(
+    governance_config,
+    sales_source,
+    sales_state,
+    monkeypatch,
+    approved,
+):
+
+    monkeypatch.setattr(
+        executor_node,
+        "get_config",
+        lambda: governance_config,
+    )
+
+    action = {
+        "step_id": "step_1",
+        "tool": "erp_cancel",
+        "args": {
+            "doctype": "Purchase Order",
+            "name": "PO-001",
+            "reason": "Order is no longer required.",
+        },
+    }
+
+    state = deepcopy(sales_state)
+
+    state["plan_valid"] = True
+    state["step_results"] = {}
+    state["prepared_action"] = action
+
+    state["plan"][0]["tool"] = "erp_cancel"
+    state["plan"][0]["status"] = "pending"
+
+    state["available_tools"] = [
+        {
+            "name": "erp_cancel",
+            "risk": "submit",
+            "result_fields": {
+                "cancelled": "bool",
+                "name": "str",
+                "docstatus": "int",
+            },
+        }
+    ]
+
+    state["status"] = (
+        "approved" if approved else "auto"
+    )
+
+    state["governance"] = {
+        "decision": "escalate" if approved else "auto",
+        "human_action": "approve" if approved else None,
+        "proposal": deepcopy(action),
+        "final_action": deepcopy(action),
+        "rule_hits": (
+            ["cancel_document"] if approved else []
+        ),
+    }
+
+    tool = Mock()
+
+    tool.invoke.return_value = {
+        "cancelled": True,
+        "name": "PO-001",
+        "docstatus": 2,
+    }
+
+    registry = {
+        "erp_cancel": tool,
+    }
+
+    result = executor_node.executor(
+        state,
+        registry=registry,
+    )
+
+    if approved:
+
+        assert result["status"] == "execution_succeeded"
+
+        tool.invoke.assert_called_once_with(
+            action["args"]
+        )
+
+    else:
+
+        assert result["status"] == "execution_blocked"
+
+        tool.invoke.assert_not_called()
+
+
+
+

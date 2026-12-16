@@ -172,16 +172,13 @@ def _check_execution_business_policy(
                     "the final executable action."
                 )
 
-        # Order modifications require separate validation.
-        if action.get("tool") in (
-            "erp_update_order",
-            "erp_update_sales_order",
-        ):
+        """# Order modifications require separate validation.
+        if action.get("tool") == "erp_update_order":
             return (
-                "Order modification policy validation "
+                "Purchase order modification policy validation "
                 "has not been integrated yet."
-            )
-
+            )"""
+        
         business_cfg = load_rules()
 
         # Refresh the business context before execution.
@@ -204,6 +201,7 @@ def _check_execution_business_policy(
             risk=risk,
             facts=ctx.facts,
             cfg=business_cfg,
+            raw_action=action,
         )
 
         # Hard constraints cannot be overridden.

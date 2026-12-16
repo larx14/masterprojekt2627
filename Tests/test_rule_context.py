@@ -132,6 +132,6 @@ def test_missing_document_and_erpnext_errors_are_reported():
 
 def test_rule_subject_and_change_detection():
     subject = rule_subject(PO_DOC)
-    assert set(subject) == {"supplier", "grand_total", "items"}
-    assert subject["items"] == [{"item_code": "RM-001", "qty": 1000, "rate": 1.5, "conversion_factor": 1}]
+    assert set(subject) == {"supplier", "grand_total", "items", "docstatus",}
+    assert subject["items"] == [{"item_code": "RM-001", "qty": 1000, "rate": 1.5, "conversion_factor": 1, "warehouse": "Stores",}]
     assert unchanged_since_create(None, "Purchase Order", "PUR-ORD-1", subject) is False

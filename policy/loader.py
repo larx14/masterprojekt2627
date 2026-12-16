@@ -333,7 +333,6 @@ def validate_rules(rules: dict[str, Any]) -> None:
     # Suppliers
 
     for key in (
-        "approved_suppliers_only",
         "new_supplier_approval_required",
         "approved_substitute_items_only",
         "allow_bank_details_changes",
@@ -342,6 +341,28 @@ def validate_rules(rules: dict[str, Any]) -> None:
             _require(suppliers, key, "suppliers"),
             f"suppliers.{key}",
         )
+        substitutes = _mapping(
+        _require(
+            suppliers,
+            "approved_substitute_items",
+            "suppliers",
+        ),
+        "suppliers.approved_substitute_items",
+    )
+
+    for item_code, alternatives in substitutes.items():
+
+        _text(item_code, "Original item code")
+
+        _string_list(
+            alternatives,
+            f"suppliers.approved_substitute_items.{item_code}",
+        )
+
+        if item_code in alternatives:
+            raise PolicyConfigurationError(
+                f"Item {item_code} cannot substitute itself."
+            )
 
     # Safety
 

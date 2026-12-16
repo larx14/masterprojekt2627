@@ -66,10 +66,13 @@ logistics:
       reasonable.
 
 suppliers:
-  approved_suppliers_only: true
   new_supplier_approval_required: true
   approved_substitute_items_only: true
   allow_bank_details_changes: false
+
+  approved_substitute_items: 
+    RM-001: 
+      - RM-016
 
   guidance:
     - Prefer reliable suppliers with suitable delivery times.

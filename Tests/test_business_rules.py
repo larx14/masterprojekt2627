@@ -10,7 +10,9 @@ from Governance.rules import (
     has_blocking_rule_hit,
     rule_document_deletion,
     rule_purchase_order_approval_threshold,
-    get_business_warnings
+    get_business_warnings, 
+    check_business_rules, 
+    rule_bank_details_changes
 )
 
 
@@ -712,4 +714,201 @@ def test_budget_warning_ignores_sales_order():
         cfg=cfg,
     ) == []
 
+
+@pytest.mark.parametrize(
+    "doctype",
+    [
+        "Purchase Order",
+        "Sales Order",
+    ],
+)
+def test_order_cancellation_requires_approval(doctype):
+
+    action = {
+        "tool": "erp_cancel",
+        "args": {
+            "doctype": doctype,
+            "name": "ORDER-001",
+            "reason": "Order is no longer required.",
+        },
+    }
+
+    hits = check_business_rules(
+        action=action,
+        risk="submit",
+        facts={},
+        cfg={},
+    )
+
+    assert hits == ["cancel_document"]
+
+    assert has_blocking_rule_hit(hits) is False
+
+
+@pytest.mark.parametrize(
+    "doctype, changes",
+    [
+        ("Supplier", {"iban": "TEST-IBAN"}),
+        ("Supplier", {"bank_account": "BANK-001"}),
+        ("Supplier", {"swift_number": "TEST-SWIFT"}),
+        ("Supplier", {"default_bank_account": None}),
+        ("Payment Entry", {"paid_to": "OTHER-ACCOUNT"}),
+        ("Payment Entry", {"paid_from": "OTHER-ACCOUNT"}),
+        (
+            "Supplier",
+            {
+                "accounts": [
+                    {"bank_account": "BANK-001"}
+                ]
+            },
+        ),
+    ],
+)
+def test_bank_details_change_blocked(
+    doctype,
+    changes,
+):
+
+    action = {
+        "tool": "erp_update",
+        "args": {
+            "doctype": doctype,
+            "name": "DOC-001",
+            "changes": changes,
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "allow_bank_details_changes": False,
+        }
+    }
+
+    result = rule_bank_details_changes(
+        action,
+        "draft",
+        {},
+        cfg,
+    )
+
+    assert result == "bank_details_change_forbidden"
+
+def test_regular_supplier_update_allowed():
+
+    action = {
+        "tool": "erp_update",
+        "args": {
+            "doctype": "Supplier",
+            "name": "SUP-001",
+            "changes": {
+                "supplier_name": "Updated Supplier",
+            },
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "allow_bank_details_changes": False,
+        }
+    }
+
+    assert rule_bank_details_changes(
+        action,
+        "draft",
+        {},
+        cfg,
+    ) is None
+
+def test_payment_creation_not_blocked_by_bank_rule():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Payment Entry",
+            "data": {
+                "paid_from": "BANK-GL-001",
+                "paid_to": "PAYABLES-001",
+                "paid_amount": 500,
+            },
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "allow_bank_details_changes": False,
+        }
+    }
+
+    assert rule_bank_details_changes(
+        action,
+        "draft",
+        {},
+        cfg,
+    ) is None
+
+def test_create_bank_account_blocked():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Bank Account",
+            "data": {
+                "account_name": "New Account",
+            },
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "allow_bank_details_changes": False,
+        }
+    }
+
+    assert rule_bank_details_changes(
+        action,
+        "draft",
+        {},
+        cfg,
+    ) == "bank_details_change_forbidden"
+
+def test_bank_details_checked_before_normalization():
+
+    raw_action = {
+        "tool": "erp_update",
+        "args": {
+            "doctype": "Supplier",
+            "name": "SUP-001",
+            "changes": {
+                "iban": "TEST-IBAN",
+            },
+        },
+    }
+
+    normalized_action = {
+        "tool": "erp_update",
+        "args": {
+            "doctype": "Supplier",
+            "data": {
+                "supplier_name": "Test Supplier",
+            },
+        },
+    }
+
+    cfg = {
+        "suppliers": {
+            "allow_bank_details_changes": False,
+        }
+    }
+
+    hits = check_business_rules(
+        action=normalized_action,
+        risk="draft",
+        facts={},
+        cfg=cfg,
+        raw_action=raw_action,
+    )
+
+    assert "bank_details_change_forbidden" in hits
+
+    assert has_blocking_rule_hit(hits) is True
 

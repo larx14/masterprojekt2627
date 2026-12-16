@@ -184,8 +184,12 @@ def governance_gate(
                         risk=risk,
                         facts=ctx.facts,
                         cfg=business_cfg,
+                        raw_action=representative,
                     )
                 )
+                # Remove duplicate policy violations.
+                rule_hits = list(dict.fromkeys(rule_hits))
+                
                 business_warnings = get_business_warnings(
                     action=ctx.action,
                     risk=risk,
