@@ -8,6 +8,9 @@ from Governance.rules import (
     rule_max_stock_coverage,
     rule_payment_approval,
     has_blocking_rule_hit,
+    rule_document_deletion,
+    rule_purchase_order_approval_threshold,
+    get_business_warnings
 )
 
 
@@ -446,3 +449,267 @@ def test_payment_violates_liquidity_reserve():
 
     assert result == "liquidity_reserve_violated"
     assert has_blocking_rule_hit([result]) is True
+
+@pytest.mark.parametrize(
+    "tool, allow_deletion, expected",
+    [
+        (
+            "erp_delete",
+            False,
+            "document_deletion_forbidden",
+        ),
+        (
+            "erp_delete",
+            True,
+            None,
+        ),
+        (
+            "erp_cancel",
+            False,
+            None,
+        ),
+        (
+            "erp_create",
+            False,
+            None,
+        ),
+    ],
+)
+def test_document_deletion_policy(
+    tool,
+    allow_deletion,
+    expected,
+):
+    action = {
+        "tool": tool,
+        "args": {
+            "doctype": "Material Request",
+            "name": "MR-001",
+        },
+    }
+
+    cfg = {
+        "safety": {
+            "allow_document_deletion": allow_deletion,
+        }
+    }
+
+    result = rule_document_deletion(
+        action,
+        "draft",
+        {},
+        cfg,
+    )
+
+    assert result == expected
+
+    if expected:
+        assert has_blocking_rule_hit([result])
+
+@pytest.mark.parametrize(
+    "amount, expected",
+    [
+        (4999, None),
+        (5000, None),
+        (5000.01, "purchase_order_approval_required"),
+        (6000, "purchase_order_approval_required"),
+    ],
+)
+def test_purchase_order_approval_threshold(
+    amount,
+    expected,
+):
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "base_grand_total": amount,
+        },
+    }
+
+    cfg = {
+        "finance": {
+            "purchase_order_approval_threshold": 5000,
+        }
+    }
+
+    result = rule_purchase_order_approval_threshold(
+        action,
+        "draft",
+        {},
+        cfg,
+    )
+
+    assert result == expected
+
+    if expected:
+        assert not has_blocking_rule_hit([result])
+
+def test_purchase_order_approval_missing_amount():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+        },
+    }
+
+    cfg = {
+        "finance": {
+            "purchase_order_approval_threshold": 5000,
+        }
+    }
+
+    result = rule_purchase_order_approval_threshold(
+        action,
+        "draft",
+        {},
+        cfg,
+    )
+
+    assert result == (
+        "purchase_order_amount_data_unavailable"
+    )
+
+    assert has_blocking_rule_hit([result])
+
+def test_purchase_order_threshold_ignores_payment():
+
+    action = {
+        "tool": "erp_submit",
+        "args": {
+            "doctype": "Payment Entry",
+            "paid_amount": 10000,
+        },
+    }
+
+    cfg = {
+        "finance": {
+            "purchase_order_approval_threshold": 5000,
+        }
+    }
+
+    result = rule_purchase_order_approval_threshold(
+        action,
+        "payment",
+        {},
+        cfg,
+    )
+
+    assert result is None
+
+
+@pytest.mark.parametrize(
+    "committed, amount, warning_expected",
+    [
+        (9000, 1000, False),
+        (10000, 1999, False),
+        (10000, 2000, True),
+        (12000, 1000, True),
+        (14000, 999, True),
+        (14000, 1000, False),
+        (15000, 1000, False),
+    ],
+)
+def test_procurement_budget_warning(
+    committed,
+    amount,
+    warning_expected,
+):
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "grand_total": amount,
+        },
+    }
+
+    facts = {
+        "monthly_committed_amount": committed,
+    }
+
+    cfg = {
+        "finance": {
+            "monthly_procurement_budget": 15000,
+            "budget_warning_ratio": 0.8,
+        },
+    }
+
+    warnings = get_business_warnings(
+        action=action,
+        risk="draft",
+        facts=facts,
+        cfg=cfg,
+    )
+
+    assert bool(warnings) is warning_expected
+
+
+def test_budget_warning_does_not_trigger_approval():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "grand_total": 2000,
+        },
+    }
+
+    facts = {
+        "monthly_committed_amount": 10000,
+    }
+
+    cfg = {
+        "finance": {
+            "monthly_procurement_budget": 15000,
+            "budget_warning_ratio": 0.8,
+        },
+    }
+
+    warnings = get_business_warnings(
+        action=action,
+        risk="draft",
+        facts=facts,
+        cfg=cfg,
+    )
+
+    rule_hit = rule_procurement_budget(
+        action,
+        "draft",
+        facts,
+        cfg,
+    )
+
+    assert len(warnings) == 1
+    assert rule_hit is None
+
+
+def test_budget_warning_ignores_sales_order():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Sales Order",
+            "grand_total": 13000,
+        },
+    }
+
+    facts = {
+        "monthly_committed_amount": 10000,
+    }
+
+    cfg = {
+        "finance": {
+            "monthly_procurement_budget": 15000,
+            "budget_warning_ratio": 0.8,
+        },
+    }
+
+    assert get_business_warnings(
+        action=action,
+        risk="draft",
+        facts=facts,
+        cfg=cfg,
+    ) == []
+
+

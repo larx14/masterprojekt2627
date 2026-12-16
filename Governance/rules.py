@@ -542,8 +542,68 @@ RULES: list[Rule] = [
     rule_cancel_document,
 ]
 
+def rule_document_deletion(action, risk, facts, cfg):
+    """Prevent document deletion when prohibited by policy."""
+
+    if risk == "read":
+        return None
+
+    safety = cfg.get("safety") or {}
+
+    if safety.get("allow_document_deletion", False):
+        return None
+
+    if action.get("tool") == "erp_delete":
+        return "document_deletion_forbidden"
+
+    return None
+
+def rule_purchase_order_approval_threshold(
+    action,
+    risk,
+    facts,
+    cfg,
+):
+    """Require approval for orders exceeding the policy threshold."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return None
+
+    finance = cfg.get("finance") or {}
+
+    threshold = _decimal(
+        finance.get("purchase_order_approval_threshold")
+    )
+
+    amount = _decimal(
+        args.get("base_grand_total")
+    )
+
+    if amount is None:
+        amount = _decimal(
+            action_amount(action)
+        )
+
+    if (
+        threshold is None
+        or threshold <= 0
+        or amount is None
+        or amount < 0
+    ):
+        return "purchase_order_amount_data_unavailable"
+
+    if amount > threshold:
+        return "purchase_order_approval_required"
+
+    return None
+
+
 BUSINESS_RULES: list[Rule] = [
+    rule_document_deletion,
     rule_procurement_budget,
+    rule_purchase_order_approval_threshold,
     rule_liquidity_reserve,
     rule_daily_delivery_capacity,
     rule_packaging_unit,
@@ -600,6 +660,72 @@ def check_business_rules(
             hits.append(hit)
 
     return hits
+
+def get_business_warnings(
+    action: dict[str, Any],
+    risk: str,
+    facts: dict[str, Any],
+    cfg: dict[str, Any],
+) -> list[str]:
+    """Return informational business policy warnings."""
+
+    if risk == "read":
+        return []
+
+    action = _flat(action)
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return []
+
+    if action.get("tool") in (
+        "erp_cancel",
+        "erp_delete",
+    ):
+        return []
+
+    finance = cfg.get("finance") or {}
+
+    budget = _decimal(
+        finance.get("monthly_procurement_budget")
+    )
+
+    warning_ratio = _decimal(
+        finance.get("budget_warning_ratio")
+    )
+
+    committed = _decimal(
+        facts.get("monthly_committed_amount")
+    )
+
+    amount = _decimal(action_amount(action))
+
+    if (
+        budget is None
+        or budget <= 0
+        or warning_ratio is None
+        or not 0 <= warning_ratio <= 1
+        or committed is None
+        or committed < 0
+        or amount is None
+        or amount < 0
+    ):
+        return []
+
+    projected_amount = committed + amount
+
+    utilization = projected_amount / budget
+
+    if warning_ratio <= utilization < 1:
+        return [
+            "The proposed purchase order would result in "
+            f"monthly budget utilization of {utilization:.1%} "
+            f"({format_eur(projected_amount)} of "
+            f"{format_eur(budget)})."
+        ]
+
+    return []
 
 def describe_hits(
     hits: list[str],
@@ -703,12 +829,15 @@ BLOCKING_RULE_HITS = frozenset({
     "stock_coverage_data_unavailable",
     "business_policy_unavailable",
     "business_rule_data_unavailable",
+    "document_deletion_forbidden",
+    "purchase_order_amount_data_unavailable",
 })
 
 
 APPROVAL_RULE_HITS = frozenset({
     "procurement_budget_exceeded",
     "payment_approval_required",
+    "purchase_order_approval_required",
 })
 
 

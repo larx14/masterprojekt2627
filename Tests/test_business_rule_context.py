@@ -1959,6 +1959,7 @@ def complete_business_config():
             "minimum_liquidity_ratio": 0.1,
             "revenue_reference_months": 3,
             "payment_approval_required": False,
+            "purchase_order_approval_threshold": 5000,
         },
         "logistics": {
             "outbound": {
@@ -1981,36 +1982,31 @@ def complete_business_config():
 @pytest.mark.parametrize(
     "quantity, amount, expected_hits",
     [
-        (
-            200,
-            5000,
-            [],
-        ),
-        (
-            205,
-            5000,
-            ["invalid_packaging_quantity"],
-        ),
-        (
-            400,
-            5000,
-            ["maximum_stock_coverage_exceeded"],
-        ),
+        (200, 5000, []),
+        (205, 5000, ["invalid_packaging_quantity"]),
+        (400, 5000, ["maximum_stock_coverage_exceeded"]),
         (
             200,
             11000,
-            ["procurement_budget_exceeded"],
+            [
+                "procurement_budget_exceeded",
+                "purchase_order_approval_required",
+            ],
         ),
         (
             200,
             16000,
-            ["procurement_budget_exceeded"],
+            [
+                "procurement_budget_exceeded",
+                "purchase_order_approval_required",
+            ],
         ),
         (
             200,
             17000,
             [
                 "procurement_budget_exceeded",
+                "purchase_order_approval_required",
                 "liquidity_reserve_violated",
             ],
         ),

@@ -20,7 +20,7 @@ from Governance.sampling import distribution_by_model, sampling_mode, votes_by_m
 from Agent.draft_completion import complete_from_draft
 from Governance.policy import choose_for_l3, decide
 from Governance.risk import classify_risk
-from Governance.rules import check_rules,  check_business_rules, describe_hits, invoice_as_billed
+from Governance.rules import check_rules,  check_business_rules, describe_hits, invoice_as_billed , get_business_warnings
 from policy.loader import (
     load_rules,
     PolicyConfigurationError,
@@ -128,6 +128,7 @@ def governance_gate(
         rule_hits.append("rule_data_unavailable")""" 
 
     rules_cfg = cfg.get("rules", {})
+    business_warnings = []
 
     business_policy_enabled = (
         cfg.get("business_policy_enabled", False)
@@ -185,6 +186,13 @@ def governance_gate(
                         cfg=business_cfg,
                     )
                 )
+                business_warnings = get_business_warnings(
+                    action=ctx.action,
+                    risk=risk,
+                    facts=ctx.facts,
+                    cfg=business_cfg,
+                )
+
 
     else:
 
@@ -316,6 +324,7 @@ def governance_gate(
             "rule_details": rule_details,
             "rule_data_error": ctx.error,
             "rules_checked_at_creation": ctx.checked_at_creation,
+            "business_warnings": business_warnings,
         },
         "missing_info": missing,
         "n_requested": 0,
@@ -324,6 +333,7 @@ def governance_gate(
                      "log_id": log_id, "log_error": log_error,
                      "rule_data_error": ctx.error,
                      "rules_checked_at_creation": ctx.checked_at_creation,
+                     "business_warnings": business_warnings,
                      "timestamp": _now()}],
     }
 

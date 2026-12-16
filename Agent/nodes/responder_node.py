@@ -70,6 +70,10 @@ Rules:
   reason and ask for the required decision.
 - Never invent policy violations, approval requirements
   or reasons that are not present in the result.
+- Communicate all recorded business warnings to the employee.
+- Business warnings are informational and do not imply
+  that an action was blocked or requires approval.
+- Distinguish projected values from actual booked values.
 """
 
 
@@ -98,6 +102,7 @@ def responder(state: PlanningState) -> dict:
         "abort_reason": state.get("abort_reason"),
         # Summary of the Finalizer, explains why a run stopped
         # (e.g. a condition could not be evaluated).
+        "business_warnings": (state.get("final_result") or {} ).get("business_warnings", []),
         "summary": (state.get("final_result") or {}).get("message"),
         # Answers of the employee to questions (e.g. item_code RM-002)
         "chosen_by_employee": state.get("facts") or {},

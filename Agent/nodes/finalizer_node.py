@@ -283,12 +283,19 @@ def finalizer(state: PlanningState) -> dict:
         reason = abort_reason(state)
     counts = summarize_history(state.get("history") or [])
     goal = state.get("goal") or ""
+    business_warnings = list(dict.fromkeys(
+    warning
+    for event in state.get("history") or []
+    if event.get("event") == "governance_decision"
+    for warning in event.get("business_warnings") or []
+    ))
 
     # Create the structured summary.
     final_result = {
         "outcome": outcome,
         "goal": goal,
         "reason": reason,
+        "business_warnings": business_warnings,
         "last_status": state.get("status"),
         "steps": steps,
         **counts,
