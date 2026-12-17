@@ -656,12 +656,108 @@ class ERPNextSource:
 
         return result
     
-    def daily_consumption( self, company: str,  item_codes: list[str], ) -> dict[str, Decimal]:
-        """Return the latest validated daily demand forecast."""
+    def daily_consumption(
+        self,
+        company: str,
+        item_codes: list[str],
+    ) -> dict[str, Decimal]:
+        """Return validated consumption values for stock coverage checks."""
 
-        raise NotImplementedError(
-            "Forecast data source has not been integrated yet."
+        from config import clock
+
+        from autonomy.forecast_repository import (
+            load_weekly_forecasts,
+            week_start_for,
         )
+
+        if not item_codes:
+            return {}
+
+        now = clock.now()
+
+        today = clock.local(now).date()
+
+        forecasts = load_weekly_forecasts(
+            company=company,
+            item_codes=item_codes,
+            as_of=today,
+        )
+
+        result = {}
+
+        for code in item_codes:
+
+            forecast = forecasts.get(code)
+
+            if not forecast:
+                raise LookupError(
+                    f"Missing forecast for {code}."
+                )
+
+            if forecast["week_start"] != week_start_for(today):
+                raise ValueError(
+                    f"Outdated forecast for {code}."
+                )
+
+            calculated_at = forecast.get("calculated_at")
+
+            if (
+                calculated_at is None
+                or calculated_at.tzinfo is None
+            ):
+                raise ValueError(
+                    f"Invalid forecast timestamp for {code}."
+                )
+
+            if calculated_at > now:
+                raise ValueError(
+                    f"Future forecast timestamp for {code}."
+                )
+
+            if clock.local(calculated_at).date() < week_start_for(today):
+                raise ValueError(
+                    f"Outdated forecast timestamp for {code}."
+                )
+
+            item = self.get_doc(
+                "Item",
+                code,
+            )
+
+            if not item:
+                raise LookupError(
+                    f"Unknown item: {code}."
+                )
+
+            if (
+                not item.get("stock_uom")
+                or item["stock_uom"] != forecast.get("stock_uom")
+            ):
+                raise ValueError(
+                    f"Forecast stock UOM mismatch for {code}."
+                )
+
+            baseline = _required_decimal(
+                forecast.get("base_per_day")
+            )
+
+            adjusted = _required_decimal(
+                forecast.get("per_day")
+            )
+
+            if baseline <= 0 or adjusted <= 0:
+                raise ValueError(
+                    f"Invalid daily consumption for {code}."
+                )
+
+            # LLM adjustments must not relax the hard
+            # inventory coverage constraint.
+            result[code] = min(
+                baseline,
+                adjusted,
+            )
+
+        return result
 
 
 class StaticSource:

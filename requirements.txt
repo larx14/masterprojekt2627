@@ -58,3 +58,4 @@ pypdf
 reportlab
 langchain-openai
 langchain-anthropic
+holidays

@@ -135,3 +135,4 @@ def test_rule_subject_and_change_detection():
     assert set(subject) == {"supplier", "grand_total", "items", "docstatus",}
     assert subject["items"] == [{"item_code": "RM-001", "qty": 1000, "rate": 1.5, "conversion_factor": 1, "warehouse": "Stores",}]
     assert unchanged_since_create(None, "Purchase Order", "PUR-ORD-1", subject) is False
+
