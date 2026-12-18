@@ -23,6 +23,10 @@ from typing import Any
 
 from Agent.tools import erpnext_client as client
 from Agent.tools.erpnext_client import ERPNextError
+from dataclasses import asdict
+from decimal import Decimal
+
+from autonomy import monitor
 
 
 ENVELOPE = {"found": "bool", "count": "int", "name": "str", "data": "list"}
@@ -65,6 +69,28 @@ def get_business_tool_specs() -> list[dict]:
             "parameters": {"sections": "str"},
             "result_fields": {**ENVELOPE, "report": "dict", "errors": "list"},
         },
+        {
+            "name": "erp_inventory_goal",
+            "description": (
+                "Check the current material availability goal "
+                "for an exact item code and company. "
+                "Uses current inventory, outstanding orders and "
+                "the valid weekly forecast. "
+                "Returns whether intervention is required and "
+                "the current stock finding, if any. "
+                "Use this before acting on an inventory goal "
+                "deviation."
+            ),
+            "risk": "read",
+            "parameters": {
+                "company": "str",
+                "item_code": "str",
+            },
+            "result_fields": {
+                **ENVELOPE,
+                "requires_action": "bool",
+            },
+        },
     ]
 
 
@@ -81,6 +107,53 @@ def _today() -> str:
 
 
 # ------------------------------------------------------------ production
+
+def inventory_goal(
+    company: str,
+    item_code: str,
+) -> dict[str, Any]:
+    """Return the current inventory goal deviation."""
+
+    if not company.strip() or not item_code.strip():
+
+        raise ValueError(
+            "Company and item code are required."
+        )
+
+    result = monitor.scan_inventory(
+        company=company,
+        item_codes=[item_code],
+    )
+
+    if result.errors:
+
+        raise ValueError(
+            f"Inventory goal data unavailable: "
+            f"{result.errors}"
+        )
+
+    findings = []
+
+    for finding in result.findings:
+
+        data = {
+            key: (
+                str(value)
+                if isinstance(value, Decimal)
+                else value
+            )
+            for key, value in asdict(finding).items()
+        }
+
+        findings.append(data)
+
+    return {
+        "found": True,
+        "count": len(findings),
+        "name": item_code,
+        "data": findings,
+        "requires_action": bool(findings),
+    }
 
 def _find_item(item: str) -> dict[str, Any]:
     text = (item or "").strip()
@@ -305,6 +378,15 @@ def run_business_tool(tool: str, args: dict) -> dict:
             return {"status": "completed", "result": production_check(args["item"], args["qty"])}
         if tool == "erp_situation_report":
             return {"status": "completed", "result": situation_report(args.get("sections") or "")}
+        if tool == "erp_inventory_goal":
+
+         return {
+        "status": "completed",
+        "result": inventory_goal(
+            company=args["company"],
+            item_code=args["item_code"],
+        ),
+    }
         return {"status": "failed", "result": None, "errors": [f"Unknown tool '{tool}'."]}
     except (KeyError, ValueError, TypeError, ERPNextError) as exc:
         return {"status": "failed", "result": None, "errors": [str(exc)]}

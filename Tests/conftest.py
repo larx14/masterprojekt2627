@@ -13,7 +13,13 @@ Live tests against the real systems are in Tests/manual (run by hand).
 
 import os
 
+
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
 import pytest
+
+from autonomy import kill_switch
 
 # The test suite does not depend on the switch in Governance/config.yaml
 # (Tests/test_sampling_modes.py tests "ensemble" explicitly).
@@ -71,3 +77,28 @@ def _agent_data_in_memory():
     mail_store.set_backend(old[0])
     agenda.set_backend(old[1])
     agent_notes.set_backend(old[2])
+
+@pytest.fixture(autouse=True)
+def mock_agent_control(
+    monkeypatch,
+    request,
+):
+
+    if request.node.path.name.endswith("_live.py"):
+        return
+
+    database = Mock()
+
+    database.execute.return_value = [
+        (
+            False,
+            "Unit test",
+            datetime.now(timezone.utc),
+        )
+    ]
+
+    monkeypatch.setattr(
+        kill_switch,
+        "db",
+        database,
+    )

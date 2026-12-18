@@ -20,6 +20,7 @@ from Governance.rules import (
     has_blocking_rule_hit,
 )
 from policy.loader import load_rules
+from autonomy import kill_switch
 
 
 def _now() -> str:
@@ -454,6 +455,18 @@ def executor(
     call_args = deepcopy(action["args"])
     if specification.get("context") == "process":
         call_args["process_id"] = state.get("process_id")
+
+
+    # Emergency stop cannot be overridden by governance
+    # or human approval.
+
+    stop_reason = kill_switch.write_block_reason(
+    specification
+    )
+
+    if stop_reason is not None:
+
+        return blocked(stop_reason)
 
     # Execute exactly one tool invocation.
     try:

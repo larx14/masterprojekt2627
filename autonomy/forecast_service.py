@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Sequence
+from typing import Sequence, Callable
 
 from config import clock
 
@@ -169,6 +169,7 @@ def refresh_forecasts(
     client=None,
     model=None,
     db_client=None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> ForecastRunResult:
     """Refresh weekly forecasts for the requested items."""
 
@@ -207,6 +208,12 @@ def refresh_forecasts(
             )
 
             if persist:
+
+                if should_stop is not None and should_stop():
+
+                    raise RuntimeError(
+                        "Forecast persistence stopped by emergency stop."
+                    )
 
                 save_forecast(
                     company=company,

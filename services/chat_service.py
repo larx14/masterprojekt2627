@@ -33,7 +33,7 @@ class ChatService:
         )
 
     @staticmethod
-    def run_agent(process_id, message, new_run=False):
+    def run_agent(process_id, message, new_run=False,  trigger_context=None,):
         """
         Läuft im Hintergrund. Die User-Nachricht wurde schon gespeichert.
         new_run=True: neuer Lauf auch an einem Wartepunkt (E-Mail, Wiedervorlage),
@@ -46,11 +46,19 @@ class ChatService:
         waiting = None
 
         try:
+            kwargs = {
+                "process_id": process_id,
+                "notify": notify,
+                "new_run": new_run,
+            }
+
+            if trigger_context is not None:
+
+                kwargs["trigger_context"] = trigger_context
+
             result = AgentService.process_instruction(
                 message,
-                process_id=process_id,
-                notify=notify,
-                new_run=new_run,
+                **kwargs,
             )
             notify(result["message"])
             # Buttons for the chat page while the agent waits (goods / invoice)

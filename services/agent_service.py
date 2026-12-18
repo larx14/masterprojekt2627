@@ -26,7 +26,11 @@ from config.db_connection import db
 from services.activity_service import ActivityService
 from services.process_service import ProcessService
 from services.review_answer import parse_review_answer
-
+from services.trigger_context import (
+    TriggerContext,
+    build_trigger_context,
+)
+from autonomy import wait_deadlines
 
 # Status line (ActivityService) per node. Step nodes show the step's
 # "speech" (a short sentence the Planner wrote in the chat language),
@@ -251,7 +255,7 @@ def _pending_interrupt(graph, config: dict):
     return None
 
 
-def _new_run_input(instruction: str, process_id: str | None) -> dict:
+def _new_run_input(instruction: str, process_id: str | None, trigger_context: TriggerContext | None = None,) -> dict:
     """Start state of a new run on the thread of this chat."""
 
     state = {
@@ -261,6 +265,16 @@ def _new_run_input(instruction: str, process_id: str | None) -> dict:
         "available_tools": tool_registry.get_specs(),
         **_load_context(process_id),
     }
+    context = (
+        trigger_context
+        or build_trigger_context("human")
+    )
+
+    state["trigger"] = context.source
+
+    state["trigger_context"] = context.model_dump(
+        mode="json"
+    )
 
     # The process playbook is chosen once per run, all nodes use it.
     playbook_id, how = select_for_run(state)
@@ -268,7 +282,10 @@ def _new_run_input(instruction: str, process_id: str | None) -> dict:
     state["history"] = [{"event": "run_started", "playbook_id": playbook_id,
                          "playbook_selection": how,
                          "autonomy_level": state.get("autonomy_level"),
-                         "timestamp": datetime.now(timezone.utc).isoformat()}]
+                         "timestamp": datetime.now(timezone.utc).isoformat(), "trigger": context.source,
+                         "trigger_type": context.trigger_type,
+                         "event_type": context.event_type,
+                         "event_id": context.event_id, }]
     return state
 
 
@@ -321,6 +338,25 @@ def _stream(graph, graph_input, config: dict, state: dict, process_id: str | Non
                 notify(text)
 
     thread_id = config["configurable"]["thread_id"]
+
+    if process_id and wait_deadlines.enabled():
+
+        try:
+
+            snapshot = graph.get_state(config)
+
+            wait_deadlines.sync_wait_deadline(
+                process_id,
+                snapshot,
+            )
+
+        except Exception:
+
+            wait_deadlines.logger.exception(
+                "Wait deadline synchronization failed "
+                "for process %s.",
+                process_id,
+            )
 
     if interrupt_payload is not None:
         return {
@@ -379,39 +415,82 @@ class AgentService:
         return bool(payload) and payload.get("type") == "wait" and payload.get("event") == event
 
     @staticmethod
-    def process_instruction(instruction: str, process_id: str | None = None, notify=None,
-                            new_run: bool = False):
-        """
-        new_run=True: start a new run even if the thread waits at a waiting
-        point (goods / invoice). Used for new information from outside
-        (supplier e-mail, follow-up, services/process_trigger.py): the agent
-        looks at the situation again instead of reading the e-mail as the
-        answer "goods arrived?". The paused wait is dropped; the new plan
-        reaches it again if it is still needed.
-        """
+    def process_instruction(
+        instruction: str,
+        process_id: str | None = None,
+        notify=None,
+        new_run: bool = False,
+        trigger_context: TriggerContext | None = None,
+    ):
+        """Start a new run or resume an interrupted process."""
 
         if not instruction or not instruction.strip():
             raise ValueError("Instruction must not be empty.")
 
         graph = get_graph()
 
-        # One chat = one process = one thread. Without a process_id (tests,
-        # scripts) a random thread is used so runs do not interfere.
-        config = _config(process_id or f"no-process:{uuid.uuid4()}")
+        config = _config(
+            process_id or f"no-process:{uuid.uuid4()}"
+        )
 
-        payload = None if new_run else _pending_interrupt(graph, config)
+        payload = None if new_run else _pending_interrupt(
+            graph,
+            config,
+        )
 
         if payload is not None:
-            # The thread waits (human_review or event_wait): this message is
-            # the answer. The graph continues exactly there, no new plan.
-            graph_input = Command(resume=_resume_value(instruction, payload))
-            state = dict(graph.get_state(config).values)
+
+            # Resume the existing interrupted run.
+            graph_input = Command(
+                resume=_resume_value(instruction, payload)
+            )
+
+            state = dict(
+                graph.get_state(config).values
+            )
+
         else:
-            # Nothing waits: a new run on the same thread.
-            graph_input = _new_run_input(instruction, process_id)
+
+            # Create a new run with trigger metadata.
+            if trigger_context is None:
+
+                graph_input = _new_run_input(
+                    instruction,
+                    process_id,
+                )
+
+            else:
+
+                graph_input = _new_run_input(
+                    instruction,
+                    process_id,
+                    trigger_context=trigger_context,
+                )
+
             state = dict(graph_input)
 
-        return _stream(graph, graph_input, config, state, process_id, notify)
+        return _stream(
+            graph,
+            graph_input,
+            config,
+            state,
+            process_id,
+            notify,
+        )
+
+    @staticmethod
+    def current_wait_key(process_id: str) -> str | None:
+        """Return the identity of the current waiting point."""
+
+        snapshot = get_graph().get_state(
+            _config(process_id)
+        )
+
+        wait = wait_deadlines.extract_wait(
+            snapshot
+        )
+
+        return wait["wait_key"] if wait else None
 
     @staticmethod
     def resume_with_event(process_id: str, event: str, value: dict, notify=None) -> dict:
@@ -430,3 +509,26 @@ class AgentService:
 
         state = dict(graph.get_state(config).values)
         return _stream(graph, Command(resume=value), config, state, process_id, notify)
+
+    @staticmethod
+    def has_completed_run(process_id: str) -> bool:
+        """Check whether the latest graph run completed successfully."""
+
+        graph = get_graph()
+
+        snapshot = graph.get_state(
+            _config(process_id)
+        )
+
+        if snapshot.next:
+
+            return False
+
+        state = snapshot.values or {}
+
+        final_result = state.get("final_result") or {}
+
+        return (
+            state.get("status") == "process_completed"
+            and final_result.get("outcome") == "completed"
+        )

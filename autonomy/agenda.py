@@ -103,10 +103,28 @@ class PostgresBackend:
         return [_row(r) for r in rows]
 
     def due(self, current) -> list[dict[str, Any]]:
+
         rows = self._db().execute(
-            f"SELECT {', '.join(COLUMNS)} FROM public.agenda "
-            "WHERE status = 'pending' AND due_at <= %s ORDER BY due_at", (current,)) or []
-        return [_row(r) for r in rows]
+            f"""
+            SELECT {', '.join(COLUMNS)}, wait_key
+
+            FROM public.agenda
+
+            WHERE status = 'pending'
+            AND due_at <= %s
+
+            ORDER BY due_at
+            """,
+            (current,),
+        ) or []
+
+        return [
+            {
+                **_row(row[:-1]),
+                "wait_key": row[-1],
+            }
+            for row in rows
+        ]
 
     def claim(self, followup_id, from_status, to_status, result=None) -> bool:
         """Changes the status only if it is still from_status (atomic)."""
@@ -191,6 +209,25 @@ def get_backend():
 
 # ------------------------------------------------------------ operations
 
+def deliver_automatic_deadline(
+    row: dict[str, Any],
+    deliver,
+) -> str:
+    """Deliver a follow-up for a specific waiting point."""
+
+    from autonomy import wait_deadlines
+
+    if not wait_deadlines.enabled():
+
+        return "busy"
+
+    return deliver(
+        row["process_id"],
+        message_for(row),
+        "followup",
+        expected_wait_key=row["wait_key"],
+    )
+
 def create(process_id: str, due_at: str, reason: str, created_by: str = "agent",
            current: datetime | None = None) -> dict[str, Any]:
     """New follow-up. Raises ValueError if a limit is violated."""
@@ -255,14 +292,70 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
     for row in backend.due(current or now()):
         if not backend.claim(row["id"], "pending", "running"):
             continue                                    # another round has it
-        try:
-            outcome = deliver(row["process_id"], message_for(row), "followup")
-        except Exception as exc:
-            outcome = f"error: {type(exc).__name__}: {exc}"
+    
+    automatic = bool(
+            row.get("wait_key")
+        )
 
-        if outcome == "delivered":
-            backend.claim(row["id"], "running", "done", "handed to the agent")
+    try:
+
+        if automatic:
+
+                outcome = deliver_automatic_deadline(
+                    row,
+                    deliver,
+                )
+
         else:
-            backend.claim(row["id"], "running", "pending")   # try again next round
-        results[row["id"]] = outcome
+
+                outcome = deliver(
+                    row["process_id"],
+                    message_for(row),
+                    "followup",
+                )
+
+    except Exception as exc:
+
+            outcome = (
+                "uncertain"
+                if automatic
+                else f"error: {type(exc).__name__}: {exc}"
+            )
+
+    if outcome in ("delivered", "reminded"):
+
+            backend.claim(
+                row["id"],
+                "running",
+                "done",
+                outcome,
+            )
+
+    elif outcome == "stale":
+
+            backend.claim(
+                row["id"],
+                "running",
+                "cancelled",
+                "Waiting point no longer active.",
+            )
+
+    elif outcome == "uncertain":
+
+            # Do not retry an uncertain handover.
+            # Keep the record for manual reconciliation.
+            pass
+
+    else:
+
+            backend.claim(
+                row["id"],
+                "running",
+                "pending",
+            )
+
+    results[row["id"]] = outcome
+
+
+           
     return results
