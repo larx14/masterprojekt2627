@@ -71,6 +71,7 @@ class Source(Protocol):
     def packaging_units( self, item_codes: list[str],) -> dict[str, Decimal]: ...
     def stock_quantities( self, company: str, item_codes: list[str],) -> dict[str, dict[str, Decimal]]: ...
     def daily_consumption( self,  company: str, item_codes: list[str],) -> dict[str, Decimal]: ...
+    def supplier_minimum_order_value(self, supplier: str) -> Decimal | None: ...  # None = no minimum
 
 def _required_decimal(value: Any) -> Decimal:
     """Return a finite Decimal or raise an error."""
@@ -536,6 +537,29 @@ class ERPNextSource:
 
         return weights
 
+    def supplier_minimum_order_value(
+        self,
+        supplier: str,
+    ) -> Decimal | None:
+        """Minimum net value of one Purchase Order (Custom Field
+        Supplier.minimum_order_value). None: no minimum or unknown supplier."""
+
+        rows = self._client().get_list(
+            "Supplier",
+            [["name", "=", supplier]],
+            ["name", "minimum_order_value"],
+            1,
+        )
+
+        value = (rows or [{}])[0].get("minimum_order_value")
+
+        if value is None or value == "":
+            return None
+
+        minimum = _required_decimal(value)
+
+        return minimum if minimum > 0 else None
+
     def packaging_units(
         self,
         item_codes: list[str],
@@ -770,7 +794,7 @@ class StaticSource:
     def __init__(self, documents=None, submitted_orders=None, last_rates=None, error=None,
                  supplier_rates=None, submitted_sales=None, costs=None, procurement_commitments=None, sales_invoices=None, 
                  liquid_balances=None, purchase_liabilities=None, unbilled_commitments=None, sales_orders=None, weights=None, packaging=None,
-                 stock=None, consumption=None,):
+                 stock=None, consumption=None, minimum_order_values=None,):
         self.documents = documents or {}            # {(doctype, name): doc}
         self.orders = submitted_orders              # {supplier: count} or None
         self.rates = last_rates or {}               # {item_code: rate}
@@ -789,6 +813,7 @@ class StaticSource:
         self.packaging = packaging
         self.stock = stock
         self.consumption = consumption
+        self.minimum_order_values = minimum_order_values or {}   # {supplier: amount}
 
 
     def _call(self, name):
@@ -1019,6 +1044,20 @@ class StaticSource:
                 result[code] = weight
 
             return result
+
+    def supplier_minimum_order_value(self, supplier: str) -> Decimal | None:
+        """Return the static minimum order value of a supplier (None: no minimum)."""
+
+        self._call("supplier_minimum_order_value")
+
+        value = self.minimum_order_values.get(supplier)
+
+        if value is None:
+            return None
+
+        minimum = _required_decimal(value)
+
+        return minimum if minimum > 0 else None
 
     def packaging_units(
         self,
@@ -1934,9 +1973,14 @@ def purchase_order_stock_quantities(
             item.get("qty")
         )
 
-        conversion_factor = _required_decimal(
-            item.get("conversion_factor")
-        )
+        # A row without unit and conversion factor is booked in the stock
+        # unit of the item (erp_create.complete_stock_units).
+        if item.get("uom") in (None, "") and item.get("conversion_factor") is None:
+            conversion_factor = Decimal("1")
+        else:
+            conversion_factor = _required_decimal(
+                item.get("conversion_factor")
+            )
 
         if qty <= 0 or conversion_factor <= 0:
             raise ValueError(
@@ -2245,6 +2289,34 @@ def load_substitute_item_facts(
 
 
 
+def load_minimum_order_value_facts(
+    action: dict[str, Any],
+    facts: dict[str, Any],
+    source: Source,
+    business_cfg: dict[str, Any],
+) -> None:
+    """Load the minimum order value of the supplier of a purchase order."""
+
+    args = _flat(action).get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return
+
+    suppliers = business_cfg.get("suppliers", {})
+
+    if not suppliers.get("enforce_minimum_order_value", True):
+        return
+
+    supplier = action_supplier(args)
+
+    if not supplier:
+        return
+
+    facts["supplier_minimum_order_value"] = (
+        source.supplier_minimum_order_value(supplier)
+    )
+
+
 def load_business_facts(
     action: dict[str, Any],
     facts: dict[str, Any],
@@ -2267,6 +2339,7 @@ def load_business_facts(
         "packaging_units",
         "projected_stock_coverage_days",
         "substitute_items",
+        "supplier_minimum_order_value",
     ):
         facts.pop(key, None)
 
@@ -2296,6 +2369,10 @@ def load_business_facts(
         )
 
         load_stock_coverage_facts(
+            action, facts, source, business_cfg
+        )
+
+        load_minimum_order_value_facts(
             action, facts, source, business_cfg
         )
 

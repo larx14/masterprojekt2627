@@ -24,6 +24,9 @@ from autonomy import kill_switch
 # The test suite does not depend on the switch in Governance/config.yaml
 # (Tests/test_sampling_modes.py tests "ensemble" explicitly).
 os.environ["SAMPLING_MODE"] = "single"
+# Same for the temperature switch (Tests/test_temperature_modes.py tests
+# "monte_carlo" explicitly).
+os.environ["TEMPERATURE_MODE"] = "fixed"
 # The graph tests mock Planner & Co.; the Investigator (an extra LLM loop)
 # is tested on its own (Tests/test_investigator.py).
 os.environ["INVESTIGATOR"] = "off"

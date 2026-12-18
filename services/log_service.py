@@ -123,8 +123,14 @@ def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[
         return "step", f"{_step_text(steps, sid)}: übersprungen – {_short(event.get('reason'))}"
 
     if name == "candidates_prepared":
-        text = (f"{_step_text(steps, sid)}: {event.get('total_candidates')} Varianten vorbereitet, "
-                f"{event.get('valid_candidates')} gültig")
+        n, total = event.get("n"), event.get("total_candidates")
+        if isinstance(n, int) and isinstance(total, int) and total > n:
+            # Re-sampling: the valid count is about the new variants only
+            text = (f"{_step_text(steps, sid)}: {n} weitere Varianten vorbereitet "
+                    f"(insgesamt {total}), {event.get('valid_candidates')} davon gültig")
+        else:
+            text = (f"{_step_text(steps, sid)}: {total} Varianten vorbereitet, "
+                    f"{event.get('valid_candidates')} gültig")
         if event.get("models") and len(set(event["models"])) > 1:
             text += f" · Modelle: {', '.join(event['models'])}"
         errors = event.get("errors_by_model") or {}

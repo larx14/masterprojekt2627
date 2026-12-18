@@ -63,7 +63,11 @@ _EXTRA_FIELDS = {
     "Purchase Order": ["schedule_date", "per_received", "per_billed"],
     "Customer": ["customer_group", "email_id"],
     "Item": ["is_stock_item", "valuation_rate", "default_bom", "shelf_life_in_days", "is_sales_item",
-             "is_purchase_item", "standard_rate"],
+             "is_purchase_item", "standard_rate",
+             # purchase unit (packaging size: erp_buying_options) and weight per stock unit
+             "purchase_uom", "weight_per_unit", "weight_uom"],
+    # Custom Field: minimum net value of one Purchase Order (EUR)
+    "Supplier": ["minimum_order_value"],
     "Work Order": ["bom_no", "planned_start_date", "expected_delivery_date", "sales_order", "docstatus",
                    "fg_warehouse", "wip_warehouse"],
     "BOM": ["docstatus", "company"],

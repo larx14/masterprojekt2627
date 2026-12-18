@@ -26,6 +26,7 @@ supply:
     - Maintain sufficient stock to cover expected demand.
     - Consider seasonal demand and public holidays.
     - Avoid unnecessary stock and material waste.
+    - Consider the shelf life of an item, so ordered stock is used before it expires.
 
   forecast:
     update_interval_days: 7
@@ -51,7 +52,7 @@ logistics:
     maximum_daily_delivery_weight_kg: 800
 
   procurement:
-    enforce_packaging_units: true
+    enforce_packaging_units: true    # order in whole packages (Item purchase_uom, e.g. Bag = 25 Kg)
 
   guidance:
     - Ensure that outgoing customer deliveries do not
@@ -67,6 +68,7 @@ logistics:
 
 suppliers:
   new_supplier_approval_required: true
+  enforce_minimum_order_value: true    # Supplier.minimum_order_value, below it a human decides
   approved_substitute_items_only: true
   allow_bank_details_changes: false
 
@@ -78,6 +80,8 @@ suppliers:
     - Prefer reliable suppliers with suitable delivery times.
     - Use historical lead times when no fixed lead time exists.
     - Consider procurement costs and delivery reliability.
+    - Order purchase quantities in whole packages of the item (packaging size in stock units).
+    - Reach the supplier's minimum order value with one purchase order, e.g. by combining items of the same supplier; below it a human decides.
 
 safety:
   maximum_write_actions_per_hour: 20

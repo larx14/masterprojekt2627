@@ -24,6 +24,7 @@ is returned as list_rate of the item (fallback if a supplier has no price).
 import difflib
 import re
 from collections import defaultdict
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from Agent.tools import erpnext_client as client
@@ -56,7 +57,13 @@ def get_buying_tool_specs() -> list[dict]:
                 "their price per stock unit (offers, cheapest first; cheapest_supplier, "
                 "cheapest_rate) from the supplier price lists or the last purchase order. "
                 "list_rate is the general buying price. Use it to choose item, supplier "
-                "and price when the employee does not name them."
+                "and price when the employee does not name them. Per item also packaging "
+                "(unit and size: how many stock units one package holds, e.g. 1 Bag = 25 Kg; "
+                "order quantities in stock units as whole multiples of size) and "
+                "shelf_life_days; per offer minimum_order_value (minimum net value in EUR of "
+                "one Purchase Order with this supplier, if it has one) and minimum_order_qty "
+                "(the quantity in stock units that reaches it at this rate: a smaller order "
+                "does not reach the supplier's minimum)."
             ),
             "risk": "read",
             "parameters": {"item": "str", "supplier": "str"},
@@ -153,6 +160,80 @@ def _default_suppliers(codes: list[str]) -> dict[str, str]:
     return {row["name"]: row["default_supplier"] for row in rows if row.get("default_supplier")}
 
 
+def _item_units(codes: list[str]) -> dict[str, dict]:
+    """
+    Packaging and shelf life per item: {code: {"packaging": {...} | None,
+    "shelf_life_days": int | None}}. The packaging size is the conversion
+    factor of the purchase unit (uoms row of the item), in stock units.
+    Missing master data only leaves the fields empty.
+    """
+
+    try:
+        rows = client.get_list(
+            "Item", [["name", "in", codes]],
+            ["name", "stock_uom", "purchase_uom", "shelf_life_in_days",
+             "`tabUOM Conversion Detail`.uom", "`tabUOM Conversion Detail`.conversion_factor"],
+            0,
+        )
+    except ERPNextError:
+        return {}
+
+    result: dict[str, dict] = {}
+    for row in rows or []:
+        code = row.get("name")
+        stock_uom, purchase_uom = row.get("stock_uom"), row.get("purchase_uom")
+        shelf_life = row.get("shelf_life_in_days")
+        entry = result.setdefault(code, {
+            "packaging": None,
+            "shelf_life_days": int(shelf_life) if _number(shelf_life) and shelf_life > 0 else None,
+        })
+        if not purchase_uom or not stock_uom:
+            continue
+        size = None
+        if purchase_uom == stock_uom:
+            size = 1.0
+        elif row.get("uom") == purchase_uom and _number(row.get("conversion_factor")) and row["conversion_factor"] > 0:
+            size = float(row["conversion_factor"])
+        if size is not None:
+            entry["packaging"] = {
+                "unit": purchase_uom,
+                "size": size,
+                "text": f"1 {purchase_uom} = {size:g} {stock_uom}",
+            }
+    return result
+
+
+def minimum_order_qty(minimum: Any, rate: Any) -> float | None:
+    """
+    Quantity (stock units) that reaches a minimum order value at this rate,
+    e.g. 50 EUR at 0.60 EUR/Kg -> 83.334 Kg. The models compare it with the
+    ordered quantity more reliably than a value they would have to compute.
+    None: no rate (no comparison possible).
+    """
+
+    if not _number(minimum) or not _number(rate) or rate <= 0 or minimum <= 0:
+        return None
+    qty = Decimal(str(minimum)) / Decimal(str(rate))
+    return float(qty.quantize(Decimal("0.001"), rounding=ROUND_CEILING))
+
+
+def _minimum_order_values(suppliers: set[str]) -> dict[str, float]:
+    """Minimum order value (EUR) per supplier (Custom Field minimum_order_value)."""
+
+    if not suppliers:
+        return {}
+    try:
+        rows = client.get_list("Supplier", [["name", "in", sorted(suppliers)]],
+                               ["name", "minimum_order_value"], 0)
+    except ERPNextError:
+        return {}       # field not on this ERPNext instance: no minimum known
+    return {
+        row["name"]: float(row["minimum_order_value"])
+        for row in rows or []
+        if row.get("name") and _number(row.get("minimum_order_value")) and row["minimum_order_value"] > 0
+    }
+
+
 def _plain(name: str) -> str:
     """'Rhineland Mill GmbH' -> 'rhineland mill' (for comparing names)."""
     return " ".join(w for w in re.split(r"\s+", (name or "").lower()) if w and w not in LEGAL_FORMS)
@@ -222,6 +303,8 @@ def buying_options(item: str, supplier: str = "") -> list[dict]:
         else:
             general.setdefault(code, float(rate))
 
+    units = _item_units(codes)
+
     result = []
     for row in items:
         code = row["name"]
@@ -252,6 +335,8 @@ def buying_options(item: str, supplier: str = "") -> list[dict]:
             "offers": offers,
             "cheapest_supplier": offers[0]["supplier"] if offers else None,
             "cheapest_rate": offers[0]["rate"] if offers else None,
+            "packaging": (units.get(code) or {}).get("packaging"),
+            "shelf_life_days": (units.get(code) or {}).get("shelf_life_days"),
         }
         if named is not None:
             entry["named_supplier"] = supplier.strip()
@@ -264,8 +349,16 @@ def buying_options(item: str, supplier: str = "") -> list[dict]:
 
     result.sort(key=lambda r: (-r["times_ordered"], -r["ordered_qty"], r["item_code"]))
     result = result[:MAX_ITEMS]
+
+    minimums = _minimum_order_values({o["supplier"] for entry in result for o in entry["offers"]})
     for index, entry in enumerate(result):
         entry["most_likely"] = index == 0
+        for offer in entry["offers"]:
+            if offer["supplier"] in minimums:
+                offer["minimum_order_value"] = minimums[offer["supplier"]]
+                qty_needed = minimum_order_qty(minimums[offer["supplier"]], offer.get("rate"))
+                if qty_needed is not None:
+                    offer["minimum_order_qty"] = qty_needed
     return result
 
 

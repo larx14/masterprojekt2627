@@ -466,6 +466,54 @@ def rule_packaging_unit(action, risk, facts, cfg):
 
     return None
 
+def _order_net_value(args: dict[str, Any]) -> Decimal | None:
+    """Net value of a purchase order: net total, else the sum of qty x rate."""
+
+    for field in ("net_total", "total"):
+        value = _decimal(args.get(field))
+        if value is not None:
+            return value
+
+    items = args.get("items")
+    if not isinstance(items, list) or not items:
+        return None
+
+    total = Decimal("0")
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        qty, rate = _decimal(item.get("qty")), _decimal(item.get("rate"))
+        if qty is None or rate is None:
+            return None
+        total += qty * rate
+    return total
+
+
+def rule_minimum_order_value(action, risk, facts, cfg):
+    """A purchase order below the supplier's minimum order value needs approval."""
+
+    args = action.get("args") or {}
+
+    if args.get("doctype") != "Purchase Order":
+        return None
+
+    if action.get("tool") in ("erp_cancel", "erp_delete"):
+        return None
+
+    if not (cfg.get("suppliers") or {}).get("enforce_minimum_order_value", True):
+        return None
+
+    minimum = _decimal(facts.get("supplier_minimum_order_value"))
+    if minimum is None or minimum <= 0:
+        return None                     # supplier without a minimum
+
+    value = _order_net_value(args)
+    if value is None:
+        return None                     # no amount: the other rules escalate
+
+    return "minimum_order_value_not_reached" if value < minimum else None
+
+
 def rule_max_stock_coverage(action, risk, facts, cfg):
     """Prevent purchases exceeding the maximum stock coverage."""
 
@@ -780,6 +828,7 @@ BUSINESS_RULES: list[Rule] = [
     rule_max_stock_coverage,
     rule_payment_approval,
     rule_approved_substitute_items,
+    rule_minimum_order_value,
 ]
 
 def check_rules(
@@ -996,6 +1045,31 @@ def describe_hits(
                 + " I keep waiting for a corrected invoice."
             )
 
+        elif hit == "minimum_order_value_not_reached":
+            args = action.get("args", {})
+            value = _order_net_value(args)
+            minimum = _decimal(facts.get("supplier_minimum_order_value"))
+            details.append(
+                f"Order value {format_eur(float(value or 0))} is below the minimum order value "
+                f"of {format_eur(float(minimum or 0))} of supplier {action_supplier(args)}. "
+                "Approve orders anyway (the supplier may charge a small-quantity surcharge); "
+                "otherwise add items of this supplier or order more."
+            )
+
+        elif hit == "invalid_packaging_quantity":
+            units = facts.get("packaging_units") or {}
+            for item in action.get("args", {}).get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                size = _decimal(units.get(item.get("item_code")))
+                qty = _decimal(item.get("qty"))
+                factor = _decimal(item.get("conversion_factor", 1)) or Decimal("1")
+                if size and qty is not None and (qty * factor) % size != 0:
+                    details.append(
+                        f"{item.get('item_code')}: {qty * factor:g} stock units are not a whole "
+                        f"number of packages ({size:g} per package)."
+                    )
+
         elif hit == "rule_data_unavailable":
             error = facts.get("rule_data_error") or "unknown error"
             details.append(f"The data for the rule checks could not be loaded from ERPNext "
@@ -1038,6 +1112,7 @@ APPROVAL_RULE_HITS = frozenset({
     "payment_approval_required",
     "purchase_order_approval_required",
      "cancel_document",
+    "minimum_order_value_not_reached",
 })
 
 

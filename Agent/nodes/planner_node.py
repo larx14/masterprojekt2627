@@ -17,11 +17,12 @@ from Agent.state import PlanningState
 from Agent.texts import LANGUAGE_NAME
 from config import clock
 from config.llm_connection import LazyLLM
+from config.load_variables import PLANNER_THINKING
 from policy.loader import PolicyConfigurationError
 
 
 # Replaced by a mock in tests (monkeypatch planner_node.llm)
-llm = LazyLLM()
+llm = LazyLLM(thinking=PLANNER_THINKING)
 
 
 PLANNER_PROMPT = """You are the planner of an ERPNext AI agent. Turn the

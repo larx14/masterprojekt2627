@@ -46,6 +46,12 @@ MAIL_ALLOWED_SENDERS = [
 ] or INVOICE_ALLOWED_SENDERS
 # Autonomy level of a process that an e-mail starts (no fitting process found)
 MAIL_NEW_PROCESS_LEVEL = (os.getenv("MAIL_NEW_PROCESS_LEVEL") or "L2").upper()
+# Thinking of DeepSeek for Planner and Replanner: "on" (default) or "off".
+# One call per run decides the whole plan, so quality counts more than time
+# and cost there. Check once that the plan still comes back as valid JSON:
+#     python -m Tests.manual.live_model_check deepseek thinking=on
+# If that fails or the chat waits too long: PLANNER_THINKING=off in the .env.
+PLANNER_THINKING = (os.getenv("PLANNER_THINKING") or "on").lower() == "on"
 # Investigator (Agent/nodes/investigator_node.py): "on" or "off"
 INVESTIGATOR = (os.getenv("INVESTIGATOR") or "on").lower()
 INVESTIGATOR_MAX_STEPS = int(os.getenv("INVESTIGATOR_MAX_STEPS") or 6)

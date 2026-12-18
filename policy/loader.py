@@ -341,6 +341,13 @@ def validate_rules(rules: dict[str, Any]) -> None:
             _require(suppliers, key, "suppliers"),
             f"suppliers.{key}",
         )
+
+    # Optional (default true): minimum order value of the supplier
+    if "enforce_minimum_order_value" in suppliers:
+        _boolean(
+            suppliers["enforce_minimum_order_value"],
+            "suppliers.enforce_minimum_order_value",
+        )
         substitutes = _mapping(
         _require(
             suppliers,

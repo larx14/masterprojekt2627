@@ -23,12 +23,15 @@ COLUMNS = (
     "human_action", "corrected", "correct",
     "sampling_mode", "sample_models",
     "playbook_fit", "off_playbook",
+    "temperature_mode", "sample_temperatures",
 )
 
-JSON_COLUMNS = {"distribution", "rule_hits", "chosen_action", "final_action", "sample_models"}
+JSON_COLUMNS = {"distribution", "rule_hits", "chosen_action", "final_action", "sample_models",
+                "sample_temperatures"}
 
-# Added by sql/005 and sql/007. Without the migration the record is written without them.
-OPTIONAL_COLUMNS = {"sampling_mode", "sample_models", "playbook_fit", "off_playbook"}
+# Added by sql/005, sql/007 and sql/013. Without the migration the record is written without them.
+OPTIONAL_COLUMNS = {"sampling_mode", "sample_models", "playbook_fit", "off_playbook",
+                    "temperature_mode", "sample_temperatures"}
 UPDATABLE = {"final_action", "human_action", "corrected", "correct"}
 
 
@@ -80,10 +83,24 @@ class PostgresBackend:
         try:
             return self._insert(record)
         except Exception as exc:
-            # sql/005 not run yet: write the decision without the new columns
-            if "does not exist" in str(exc) and any(c in record for c in OPTIONAL_COLUMNS):
-                return self._insert({k: v for k, v in record.items() if k not in OPTIONAL_COLUMNS})
-            raise
+            if "does not exist" not in str(exc) or not any(c in record for c in OPTIONAL_COLUMNS):
+                raise
+            # A migration (sql/005, 007, 013) not run yet: leave out the optional
+            # columns the errors name one after the other, else all optional columns.
+            left_out: set[str] = set()
+            error = exc
+            while True:
+                named = {c for c in OPTIONAL_COLUMNS if c in str(error)} - left_out
+                if not named:
+                    break
+                left_out |= named
+                try:
+                    return self._insert({k: v for k, v in record.items() if k not in left_out})
+                except Exception as again:
+                    if "does not exist" not in str(again):
+                        raise
+                    error = again
+            return self._insert({k: v for k, v in record.items() if k not in OPTIONAL_COLUMNS})
 
     def _insert(self, record):
         columns = [c for c in COLUMNS if c in record]

@@ -134,6 +134,55 @@ def complete_work_order(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+# Buying documents whose item rows are booked in the stock unit of the item.
+STOCK_UNIT_DOCTYPES = frozenset({
+    "Material Request",
+    "Purchase Order",
+    "Purchase Receipt",
+    "Purchase Invoice",
+})
+
+
+def complete_stock_units(doctype: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Item rows without a unit get the stock unit of the item (uom, conversion_factor 1).
+
+    Since items have a purchase unit (e.g. Bag = 25 Kg), ERPNext takes that
+    unit for a buying row without uom and reads qty and rate per bag. The
+    agent, the price lists and the governance rules count in stock units
+    (Kg, Litre, Nos), so a row without uom is set to the stock unit here.
+    Rows with their own uom are not changed.
+    """
+
+    if doctype not in STOCK_UNIT_DOCTYPES or not isinstance(data.get("items"), list):
+        return data
+
+    def open_row(row: Any) -> bool:
+        return (
+            isinstance(row, dict)
+            and bool(row.get("item_code"))
+            and row.get("uom") in (None, "")
+            and row.get("conversion_factor") in (None, "", 1, 1.0)
+        )
+
+    codes = sorted({row["item_code"] for row in data["items"] if open_row(row)})
+    if not codes:
+        return data
+
+    found = client.get_list("Item", [["name", "in", codes]], ["name", "stock_uom"], 0)
+    stock_uoms = {row.get("name"): row.get("stock_uom") for row in found or []}
+
+    data = deepcopy(data)
+    for row in data["items"]:
+        if not open_row(row):
+            continue
+        unit = stock_uoms.get(row["item_code"])
+        if not unit:
+            raise ValueError(f"Item {row['item_code']} was not found (no stock unit).")
+        row["uom"] = unit
+        row["conversion_factor"] = 1
+    return data
+
+
 def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """Create one draft; never submit or automatically retry a write."""
     if tool != "erp_create":
@@ -148,6 +197,7 @@ def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         if doctype == "Work Order":
             data = complete_work_order(data)
+        data = complete_stock_units(doctype, data)
     except (ValueError, ERPNextError) as exc:
         return {"status": "failed", "result": None, "errors": [str(exc)]}
 

@@ -16,7 +16,9 @@ from Governance import decision_log, rule_context
 from Governance.confidence import score
 from Governance.config import get_config
 from Governance.fingerprint import INVALID, MISSING, find_reference, fingerprint
-from Governance.sampling import distribution_by_model, sampling_mode, votes_by_model
+from Governance.sampling import (
+    distribution_by_model, sampling_mode, temperature_mode, votes_by_model, votes_by_temperature,
+)
 from Agent.draft_completion import complete_from_draft
 from Governance.policy import choose_for_l3, decide
 from Governance.risk import classify_risk
@@ -294,6 +296,10 @@ def governance_gate(
         # model voted for the winning action, for comparing calibration
         "sampling_mode": sampling_mode(cfg),
         "sample_models": votes_by_model(candidates, keys, scored["winner_key"]),
+        # Switch fixed / monte_carlo (config.yaml sampling.temperature_mode) and
+        # which temperature voted for the winning action, see sql/013
+        "temperature_mode": temperature_mode(cfg),
+        "sample_temperatures": votes_by_temperature(candidates, keys, scored["winner_key"]),
         # In or outside the process playbook (Planner), for the evaluation
         "playbook_fit": state.get("playbook_fit") or None,
         "off_playbook": bool(step.get("off_playbook")),
