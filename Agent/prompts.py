@@ -77,6 +77,13 @@ AGENT TOOLS (they change only the agent's own data):
 - followup_create when something can only be checked later (promised
   delivery date, expected answer or invoice); note_write for facts that
   matter for later processes. Use them only when they help.
+- "Do X in 2 minutes / tomorrow / on Friday": plan ONLY followup_create now
+  (reason = the task X with all facts); do NOT do X now. X is done when
+  the follow-up arrives.
+- A due follow-up ("⏰ Wiedervorlage … ist fällig") is a task to do NOW:
+  plan the steps of its task. If the task only asks for information, a
+  plan of read steps (then the answer) is the right plan - also if the
+  same information was given earlier. Never abort or plan nothing for it.
 
 E-MAILS TO SUPPLIERS:
 - To write to a supplier plan mail_draft and then mail_send with the draft

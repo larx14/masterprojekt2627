@@ -1,0 +1,96 @@
+/* Lager-UI – schlicht, Farben wie die AI Process App */
+
+#lager-ui {
+  --primary: #3b5bfd;
+  --green: #16a34a;
+  --green-50: #ecfdf3;
+  --orange: #b45309;
+  --orange-50: #fff7e6;
+  --red: #b91c1c;
+  --red-50: #fef2f2;
+  --text: #0f172a;
+  --muted: #64748b;
+  --border: #e5e9f2;
+  --bg: #f8f9fc;
+
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+#lager-ui *, #lager-ui *::before, #lager-ui *::after { box-sizing: border-box; }
+#lager-ui [hidden] { display: none !important; }
+#lager-ui h2, #lager-ui p { margin: 0; }
+
+#lager-ui .lg-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+#lager-ui .lg-head h2 { font-size: 18px; }
+#lager-ui .lg-head p { color: var(--muted); font-size: 13px; }
+
+#lager-ui .lg-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
+
+#lager-ui .lg-tabs button {
+  border: 0; border-bottom: 3px solid transparent; padding: 8px 14px; margin-bottom: -1px;
+  background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer;
+}
+
+#lager-ui .lg-tabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
+#lager-ui .lg-count { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: #eef2ff; font-size: 12px; text-align: center; }
+
+#lager-ui .lg-list { display: flex; flex-direction: column; gap: 10px; }
+
+#lager-ui .lg-card { border: 1px solid var(--border); border-radius: 12px; background: #fff; }
+#lager-ui .lg-card.done { opacity: .7; }
+
+#lager-ui .lg-card-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-bottom: 1px solid var(--border);
+}
+
+#lager-ui .lg-card-head strong { font-size: 15px; }
+#lager-ui .lg-sub { color: var(--muted); font-size: 12.5px; }
+
+#lager-ui table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+#lager-ui th { text-align: left; padding: 6px 14px; color: var(--muted); font-size: 12px; font-weight: 600; }
+#lager-ui td { padding: 6px 14px; border-top: 1px solid var(--border); }
+#lager-ui .num { text-align: right; white-space: nowrap; }
+
+#lager-ui input[type="number"], #lager-ui input[type="text"] {
+  height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; font: inherit; background: #fff;
+}
+
+#lager-ui input[type="number"] { width: 90px; text-align: right; }
+#lager-ui input:focus { outline: 2px solid #eef2ff; border-color: var(--primary); }
+
+#lager-ui .lg-card-foot { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+#lager-ui .lg-card-foot input[type="text"] { flex: 1; min-width: 180px; }
+
+#lager-ui .lg-btn {
+  height: 36px; padding: 0 14px; border: 1px solid transparent; border-radius: 9px;
+  background: var(--primary); color: #fff; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+
+#lager-ui .lg-btn.ghost { background: #fff; color: var(--text); border-color: var(--border); }
+#lager-ui .lg-btn.small { height: 30px; padding: 0 10px; font-size: 13px; }
+#lager-ui .lg-btn:disabled { opacity: .5; cursor: default; }
+
+#lager-ui .lg-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #f1f5f9; }
+#lager-ui .lg-chip.green { background: var(--green-50); color: var(--green); }
+#lager-ui .lg-chip.orange { background: var(--orange-50); color: var(--orange); }
+#lager-ui .lg-chip.red { background: var(--red-50); color: var(--red); }
+
+#lager-ui a { color: var(--primary); font-weight: 600; text-decoration: none; }
+#lager-ui a:hover { text-decoration: underline; }
+
+#lager-ui .lg-empty { padding: 28px; border: 1px dashed var(--border); border-radius: 12px; background: #fff; color: var(--muted); text-align: center; }
+
+#lager-ui .lg-toast { padding: 10px 14px; border-radius: 10px; border: 1px solid #bbf7d0; background: var(--green-50); color: #14532d; }
+#lager-ui .lg-toast.error { border-color: #fecaca; background: var(--red-50); color: #7f1d1d; }
+#lager-ui .lg-toast.info { border-color: #fde68a; background: var(--orange-50); color: #78350f; }

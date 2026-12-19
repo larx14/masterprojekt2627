@@ -35,6 +35,16 @@ def run_once() -> dict:
         return {"skipped": "another round is running"}
     try:
         results = agenda.run_due()
+        # Messages that waited (process was busy). Each part on its own: a
+        # missing table (SQL not run yet) only stops that part, with its name.
+        from services import portal_service, warehouse_service
+        for name, job in (("portal orders", portal_service.deliver_pending),
+                          ("portal reports", portal_service.deliver_pending_reports),
+                          ("warehouse", warehouse_service.deliver_pending)):
+            try:
+                job()
+            except Exception as exc:
+                print(f"Scheduler: {name}: {type(exc).__name__}: {exc}")
         status["handed_over"] += sum(1 for r in results.values() if r == "delivered")
         status["last_error"] = None
         return results

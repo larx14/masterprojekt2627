@@ -1,0 +1,19 @@
+<div id="lager-ui">
+
+  <header class="lg-head">
+    <div>
+      <h2>📦 Lager</h2>
+      <p>Nur was gerade auf Ware wartet. Freigeben – der Agent bucht automatisch.</p>
+    </div>
+    <button type="button" id="lgRefresh" class="lg-btn ghost">↻ Aktualisieren</button>
+  </header>
+
+  <div class="lg-tabs" role="tablist">
+    <button type="button" role="tab" class="active" data-dir="in" aria-selected="true">📥 Wareneingang <span id="lgCountIn" class="lg-count">–</span></button>
+    <button type="button" role="tab" data-dir="out" aria-selected="false">📤 Warenausgang <span id="lgCountOut" class="lg-count">–</span></button>
+  </div>
+
+  <div id="lgToast" class="lg-toast" role="status" aria-live="polite" hidden></div>
+
+  <div id="lgList" class="lg-list"></div>
+</div>

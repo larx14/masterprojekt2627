@@ -5,8 +5,10 @@ Bisher nur GET-Methoden. Dieser erpnext_client wird demnach von read_tools genut
 Umgebungsvariablen: ERPNEXT_URL, ERPNEXT_API_KEY, ERPNEXT_API_SECRET
 """
 
+import contextvars
 import json
 import os
+import threading
 from typing import Any
 from urllib.parse import quote
 
@@ -17,6 +19,28 @@ from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 
 TIMEOUT = 15
+
+# One keep-alive session per thread: no new TLS handshake for every request
+# (that made pages with many requests slow). requests.Session is not
+# guaranteed thread-safe, so every thread gets its own.
+_local = threading.local()
+
+# Number of ERPNext requests in the current web request (main.py logs slow requests)
+REQUEST_COUNT: contextvars.ContextVar[list | None] = contextvars.ContextVar("erp_requests", default=None)
+
+
+def _session() -> requests.Session:
+    session = getattr(_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        _local.session = session
+    counter = REQUEST_COUNT.get()
+    if counter is not None:
+        counter[0] += 1
+    return session
 
 
 class ERPNextError(Exception):
@@ -29,7 +53,7 @@ def _get(path: str, params: dict[str, Any] | None = None) -> requests.Response:
         "Authorization": f"token {os.environ['ERPNEXT_API_KEY']}:{os.environ['ERPNEXT_API_SECRET']}"
     }
     try:
-        return requests.get(url, params=params, headers=headers, timeout=TIMEOUT)
+        return _session().get(url, params=params, headers=headers, timeout=TIMEOUT)
     except requests.RequestException as exc:
         raise ERPNextError(f"Request failed: {exc}") from exc
 
@@ -53,7 +77,7 @@ def _post(
     }
 
     try:
-        return requests.post(
+        return _session().post(
             url,
             json=data,
             headers=headers,
@@ -192,7 +216,7 @@ def update_doc(
         "Accept": "application/json",
     }
     try:
-        response = requests.put(url, json=data, headers=headers, timeout=TIMEOUT)
+        response = _session().put(url, json=data, headers=headers, timeout=TIMEOUT)
     except requests.Timeout as exc:
         raise ERPNextError("Request timed out. The change may already have been saved.") from exc
     except requests.RequestException as exc:
@@ -219,7 +243,7 @@ def delete_doc(doctype: str, name: str) -> None:
         "Accept": "application/json",
     }
     try:
-        response = requests.delete(url, headers=headers, timeout=TIMEOUT)
+        response = _session().delete(url, headers=headers, timeout=TIMEOUT)
     except requests.Timeout as exc:
         raise ERPNextError("Request timed out. The document may already be deleted.") from exc
     except requests.RequestException as exc:

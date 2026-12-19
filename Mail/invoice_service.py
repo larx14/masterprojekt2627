@@ -56,11 +56,18 @@ def _waits_for_invoice(process_id: str) -> bool:
     return AgentService.waits_for(process_id, EVENT)
 
 
+CHANNEL_TEXT = {"email": "per E-Mail", "portal": "über das Bestellportal"}
+
+
+def _channel(invoice: dict[str, Any]) -> str:
+    return CHANNEL_TEXT.get(invoice.get("channel") or "email", "per E-Mail")
+
+
 def event_value(invoice: dict[str, Any]) -> dict[str, Any]:
     """What the waiting point gets (Agent/nodes/event_wait_node.py)."""
     return {
-        "source": "email",
-        "text": f"Rechnung {invoice['bill_no']} von {invoice['supplier']} per E-Mail erhalten",
+        "source": invoice.get("channel") or "email",
+        "text": f"Rechnung {invoice['bill_no']} von {invoice['supplier']} {_channel(invoice)} erhalten",
         "event_data": invoice,
     }
 
@@ -68,7 +75,7 @@ def event_value(invoice: dict[str, Any]) -> dict[str, Any]:
 def announcement(invoice: dict[str, Any]) -> str:
     total = f"{invoice['total']:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return (f"Die Rechnung {invoice['bill_no']} von {invoice['supplier']} über {total} € "
-            f"ist per E-Mail eingegangen. Ich buche sie jetzt.")
+            f"ist {_channel(invoice)} eingegangen. Ich buche sie jetzt.")
 
 
 # ------------------------------------------------------------ one e-mail
@@ -102,7 +109,22 @@ def process_mail(mail: IncomingMail, allowed_senders: list[str] | None = None) -
                    "error": "; ".join(errors) or "Keine PDF-Rechnung im Anhang."})
         return "invalid"
 
-    row.update(filename=filename, invoice=invoice)
+    return submit_invoice(invoice, mail.message_id, mail.sender, filename, mail.subject)
+
+
+def submit_invoice(invoice: dict[str, Any], message_id: str, sender: str,
+                   filename: str | None = None, subject: str | None = None) -> str:
+    """
+    A parsed invoice (from an e-mail PDF or the order portal) -> the process
+    of its Purchase Order. Same statuses as process_mail: unmatched | parked |
+    matched | delivered | duplicate.
+    """
+    inbox = invoice_inbox.get_backend()
+    if not message_id or inbox.exists(message_id):
+        return "duplicate"
+    row: dict[str, Any] = {"message_id": message_id, "sender": sender,
+                           "subject": subject or f"Rechnung {invoice.get('bill_no')}",
+                           "filename": filename, "invoice": invoice}
     process_id = process_documents.find_process("Purchase Order", invoice["purchase_order"])
     if not process_id:
         inbox.add({**row, "status": "unmatched",

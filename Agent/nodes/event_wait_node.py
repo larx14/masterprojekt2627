@@ -27,7 +27,7 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from Agent.playbooks import playbook_for_state
-from Agent.waiting import note_for, answer_text, check_event_sources, new_documents, parse_wait_answer, stage_to_wait_for, wait_payload
+from Agent.waiting import note_for, answer_text, chat_confirm_refused, check_event_sources, new_documents, parse_wait_answer, stage_to_wait_for, wait_payload
 
 
 def _now() -> str:
@@ -60,6 +60,8 @@ def event_wait(state: dict[str, Any]) -> dict:
     while kind not in ("confirmed", "cancel"):
         answer = interrupt(wait_payload(state, stage, note))
         kind = parse_wait_answer(answer, stage)
+        if chat_confirm_refused(answer, kind, stage):
+            kind = "warehouse_only"              # only the warehouse page may confirm
         note = note_for(kind)
 
     waits_for = stage.get("waits_for") or {}

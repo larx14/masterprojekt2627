@@ -25,7 +25,8 @@ from typing import Callable
 from services.activity_service import ActivityService
 
 
-STATUS_TEXT = {"mail": "E-Mail eingegangen …", "followup": "Wiedervorlage …"}
+STATUS_TEXT = {"mail": "E-Mail eingegangen …", "followup": "Wiedervorlage …",
+               "portal": "Bestellportal …", "warehouse": "Lager …"}
 
 # runner(process_id, message): runs the agent (default: background thread)
 Runner = Callable[[str, str], None]

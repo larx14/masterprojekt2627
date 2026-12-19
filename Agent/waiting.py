@@ -143,15 +143,20 @@ def is_stage_step(state: dict[str, Any], step: dict[str, Any] | None) -> bool:
     return is_write_step(state, step) and step.get("tool") in STAGE_TOOLS
 
 
-def wrote_in_this_run(state: dict[str, Any]) -> bool:
-    """True if a write step of this run was executed successfully."""
+def wrote_in_this_run(state: dict[str, Any], playbook: dict[str, Any] | None = None,
+                      stage: dict[str, Any] | None = None) -> bool:
+    """True if a write step of this run was executed successfully.
+    With a stage: only writes of OTHER stages count (creating the draft of a
+    stage and then submitting it is one stage, started by the employee)."""
 
     results = state.get("step_results") or {}
-    return any(
-        (results.get(step.get("id")) or {}).get("status") == "completed"
-        and is_write_step(state, step)
-        for step in state.get("plan") or []
-    )
+    for step in state.get("plan") or []:
+        if (results.get(step.get("id")) or {}).get("status") != "completed" or not is_write_step(state, step):
+            continue
+        if stage is not None and (stage_for_step(playbook, step) or {}).get("id") == stage.get("id"):
+            continue
+        return True
+    return False
 
 
 def stage_to_wait_for(
@@ -167,8 +172,9 @@ def stage_to_wait_for(
       changes, cancelling and deleting never wait),
     - it belongs to a stage with waits_for (goods receipt, invoice),
     - the event of this stage was not confirmed in this run yet,
-    - something was already written in this run (otherwise the employee
-      started this stage himself, see module docstring).
+    - something of an EARLIER stage was already written in this run
+      (otherwise the employee started this stage himself, e.g. "the money
+      has arrived" or a payment from the order portal, see module docstring).
     """
 
     if not is_stage_step(state, step):
@@ -181,7 +187,7 @@ def stage_to_wait_for(
     if stage["id"] in (state.get("waited_stages") or []):
         return None
 
-    if not wrote_in_this_run(state):
+    if not wrote_in_this_run(state, playbook, stage):
         return None
 
     return stage
@@ -221,8 +227,10 @@ def wait_payload(state: dict[str, Any], stage: dict[str, Any], note: str | None 
         "note": note,
         "button": localized(waits_for.get("button")),
         "reply": localized(waits_for.get("reply")),
-        # "email": continues by itself when the invoice e-mail arrives
+        # "email": continues by itself when the invoice e-mail arrives,
+        # "warehouse": when the warehouse page releases the goods movement
         "auto": waits_for.get("source"),
+        "manual": waits_for.get("manual", True) is not False,
     }
 
 
@@ -260,7 +268,22 @@ def _article(doctype: str) -> str:
 
 def note_for(kind: str) -> str:
     """Text when the answer did not confirm the event."""
+    if kind == "warehouse_only":
+        return t("warehouse_only")
     return t("keep_waiting") if kind == "not_yet" else t("not_understood")
+
+
+def manual_allowed(stage: dict[str, Any] | None) -> bool:
+    """waits_for.manual: false -> the chat cannot confirm this waiting point,
+    only its source can (e.g. the warehouse page); the chat can still cancel."""
+    return (((stage or {}).get("waits_for") or {}).get("manual", True)) is not False
+
+
+def chat_confirm_refused(answer: Any, kind: str, stage: dict[str, Any] | None) -> bool:
+    """A confirmation typed or clicked in the chat at a waiting point that only
+    its source (warehouse) may confirm."""
+    source = answer.get("source", "chat") if isinstance(answer, dict) else "chat"
+    return kind == "confirmed" and source == "chat" and not manual_allowed(stage)
 
 
 def quick_replies(payload: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -283,6 +306,8 @@ def quick_replies(payload: dict[str, Any] | None) -> dict[str, Any] | None:
         "kind": "confirm",
     }
     cancel = {"label": t("cancel_button"), "message": t("cancel_reply"), "kind": "cancel"}
+    # Only the warehouse may confirm: no "goods arrived" button in the chat
+    actions = [confirm, cancel] if payload.get("manual", True) else [cancel]
     return {
         "kind": "event",
         "stage": payload.get("stage"),
@@ -290,5 +315,5 @@ def quick_replies(payload: dict[str, Any] | None) -> dict[str, Any] | None:
         "document": payload.get("document"),
         "auto": payload.get("auto"),           # e.g. "email": the page shows an info card
         "info": payload.get("say"),
-        "actions": [confirm, cancel],
+        "actions": actions,
     }

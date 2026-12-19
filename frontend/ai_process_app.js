@@ -51,10 +51,11 @@
 
     ERP_LINKS: true,                 // Schritte mit doctype + ref werden zu Links (/app/<doctype>/<ref>)
     ACTIVITY_POLL_MS: 1000,
-    LOG_POLL_MS: 2000,               // Logging-Panel: Aktualisierung, solange es offen ist
+    LOG_POLL_MS: 4000,               // Logging-Panel: Aktualisierung, solange es offen ist
     WAIT_POLL_MS: 5000,              // Agent wartet auf eine E-Mail (Rechnung): so oft nachsehen
     UNREAD_POLL_MS: 15000,
-    LIST_STATE_POLL_MS: 5000,        // Prozessliste: arbeitet / wartet (Spinner, Uhr)
+    LIST_STATE_POLL_MS: 8000,        // Prozessliste: arbeitet / wartet (Spinner, Uhr)
+    DASHBOARD_POLL_MS: 30000,        // Dashboard: Aktualisierung, solange es offen ist
     MAX_RECORDING_SEC: 120,
     SPEECH_LANG: "de-DE",
 
@@ -498,10 +499,33 @@
 
   async function checkUnread() {
 
-    if (unreadBusy || processes.length === 0) return;
+    if (unreadBusy || processes.length === 0 || document.hidden) return;
     unreadBusy = true;
 
     try {
+      // Ein Abruf für alle Prozesse (Backend zählt per SQL), statt jeden Chat zu laden
+      let counts = null;
+      try {
+        counts = await apiRequest("/processes/message-counts");
+      } catch (error) {
+        counts = null;                           // älteres Backend: Fallback unten
+      }
+
+      if (counts) {
+        for (const process of processes) {
+          if (process.id === activeProcessId) continue;
+          const count = counts[process.id] || 0;
+          if (seenCounts[process.id] === undefined) {
+            seenCounts[process.id] = count;
+            continue;
+          }
+          unread[process.id] = Math.max(0, count - seenCounts[process.id]);
+        }
+        saveSeen();
+        renderProcesses();
+        return;
+      }
+
       for (const process of processes) {
 
         if (process.id === activeProcessId) continue;
@@ -544,8 +568,10 @@
   // von "running" auf etwas anderes, gibt es neue Nachrichten: dann die
   // roten Zahlen sofort aktualisieren statt erst nach UNREAD_POLL_MS.
 
+  let listStatesBusy = false;
   async function pollListStates() {
-    if (DEMO || processes.length === 0) return;
+    if (DEMO || processes.length === 0 || document.hidden || listStatesBusy) return;
+    listStatesBusy = true;
     try {
       const states = await apiRequest("/processes/activity");
       let changed = false;
@@ -564,6 +590,8 @@
       if (finished) checkUnread();
     } catch (error) {
       // Backend kurz nicht erreichbar: beim nächsten Mal wieder
+    } finally {
+      listStatesBusy = false;
     }
   }
 
@@ -2634,7 +2662,7 @@
     if (show) {
       if (logPlaceholder) logPlaceholder.hidden = true;
       loadLog(true);
-      logTimer = setInterval(() => loadLog(false), CONFIG.LOG_POLL_MS);
+      logTimer = setInterval(() => { if (!document.hidden) loadLog(false); }, CONFIG.LOG_POLL_MS);
     }
   }
 
@@ -3278,7 +3306,7 @@
     toggleLogPanel(false);
     loadDashboard(true);
     clearInterval(dash.timer);
-    dash.timer = setInterval(() => loadDashboard(false), 10000);
+    dash.timer = setInterval(() => { if (!document.hidden) loadDashboard(false); }, CONFIG.DASHBOARD_POLL_MS);
   }
 
   function closeDashboard() {

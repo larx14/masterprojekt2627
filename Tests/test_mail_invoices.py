@@ -268,11 +268,11 @@ def test_invoice_mail_continues_the_waiting_process(flow, tmp_path):
     graph, tool, prompts, chat = flow
 
     AgentService.process_instruction("Beschaffe 20 kg Mehl", PID)
-    second = AgentService.process_instruction("Ware ist da", PID)
+    second = AgentService.resume_with_event(PID, "goods_received", {"text": "Ware ist da", "source": "warehouse"})
 
     # waits for the invoice, the page shows the info card
     assert second["waiting"]["auto"] == "email"
-    assert second["waiting"]["info"].startswith("Ich warte auf die Rechnung. Sobald sie im E-Mail-Postfach")
+    assert second["waiting"]["info"].startswith("Ich warte auf die Rechnung. Sobald sie eingegangen ist")
     assert [a["label"] for a in second["waiting"]["actions"]] == ["Manuell freigeben", "Abbrechen"]
     assert AgentService.waits_for(PID, "invoice_received")
     # the evaluator registered the order of this process
@@ -288,7 +288,7 @@ def test_invoice_mail_continues_the_waiting_process(flow, tmp_path):
     assert state["final_result"]["outcome"] == "completed"
     assert chat[0].startswith("Die Rechnung KF-INV-4300 von Rhineland Mill GmbH")
     wait_events = [h for h in state["history"] if h["event"] == "wait_confirmed"]
-    assert [h["source"] for h in wait_events] == ["chat", "email"]
+    assert [h["source"] for h in wait_events] == ["warehouse", "email"]
 
 
 def test_invoice_before_the_goods_is_parked_and_taken_later(flow, tmp_path):
@@ -297,7 +297,7 @@ def test_invoice_before_the_goods_is_parked_and_taken_later(flow, tmp_path):
     AgentService.process_instruction("Beschaffe 20 kg Mehl", PID)          # waits for the goods
     assert invoice_service.process_mail(_mail(_pdf(tmp_path)), [SENDER]) == "parked"
 
-    result = AgentService.process_instruction("Ware ist da", PID)
+    result = AgentService.resume_with_event(PID, "goods_received", {"text": "Ware ist da", "source": "warehouse"})
     # no second pause: the parked invoice confirms the invoice waiting point
     assert result["status"] == "process_completed"
     assert tool.calls[-1] == "Purchase Invoice"
@@ -307,7 +307,7 @@ def test_invoice_before_the_goods_is_parked_and_taken_later(flow, tmp_path):
 def _escalate_wrong_invoice(flow, tmp_path):
     graph, tool, _, chat = flow
     AgentService.process_instruction("Beschaffe 20 kg Mehl", PID)
-    AgentService.process_instruction("Ware ist da", PID)
+    AgentService.resume_with_event(PID, "goods_received", {"text": "Ware ist da", "source": "warehouse"})
     invoice_service.process_mail(_mail(_pdf(tmp_path, rate=0.72), "<wrong>"), [SENDER])
     return graph, tool, chat
 

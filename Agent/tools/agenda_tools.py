@@ -24,7 +24,9 @@ def get_agenda_tool_specs() -> list[dict]:
             "name": "followup_create",
             "description": (
                 "Set a follow-up (Wiedervorlage) for THIS process: at due_at the agent gets "
-                "the reason as a new message and looks at the situation again. Use it when "
+                "the reason as a new message and does the task then. If the employee wants "
+                "something done later ('in 2 minutes', 'tomorrow'), this is the only step now - "
+                "do not do the task already. Use it when "
                 "something can only be checked later, e.g. a promised delivery date, an "
                 "invoice that should have arrived, an answer of a supplier. due_at: "
                 "'YYYY-MM-DD' (08:00) or 'YYYY-MM-DDTHH:MM' in the company's LOCAL time "

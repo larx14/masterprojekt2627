@@ -25,7 +25,15 @@ os.environ["INVESTIGATOR"] = "off"
 from Governance import decision_log, rule_context
 from Mail import invoice_inbox, mail_store
 from autonomy import agenda
-from services import agent_notes, process_documents
+from services import agent_notes, portal_service, process_documents, warehouse_service
+
+
+@pytest.fixture(autouse=True)
+def _empty_caches():
+    from services.cache import clear_all
+    clear_all()
+    yield
+    clear_all()
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +71,13 @@ def _invoice_inbox_in_memory():
 @pytest.fixture(autouse=True)
 def _agent_data_in_memory():
     """E-mails, follow-ups and notes of the agent (sql/006) in memory."""
-    old = (mail_store.get_backend(), agenda.get_backend(), agent_notes.get_backend())
+    old = (mail_store.get_backend(), agenda.get_backend(), agent_notes.get_backend(),
+           portal_service.get_backend())
+    portal_service.set_backend(portal_service.MemoryBackend())
+    old_reports = portal_service.get_report_backend()
+    old_warehouse = warehouse_service.get_backend()
+    warehouse_service.set_backend(warehouse_service.MemoryBackend())
+    portal_service.set_report_backend(portal_service.ReportMemoryBackend())
     mail_store.set_backend(mail_store.MemoryBackend())
     agenda.set_backend(agenda.MemoryBackend())
     agent_notes.set_backend(agent_notes.MemoryBackend())
@@ -71,3 +85,6 @@ def _agent_data_in_memory():
     mail_store.set_backend(old[0])
     agenda.set_backend(old[1])
     agent_notes.set_backend(old[2])
+    portal_service.set_backend(old[3])
+    portal_service.set_report_backend(old_reports)
+    warehouse_service.set_backend(old_warehouse)

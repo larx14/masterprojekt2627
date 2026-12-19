@@ -41,20 +41,27 @@ def test_chat_flow_with_waiting_points(graph, monkeypatch):
     assert first["status"] == "waiting_for_event"
     assert first["message"] == (
         "Ich habe die Materialanforderung Material Request-0001 und die Bestellung "
-        "Purchase Order-0001 angelegt. Sag mir Bescheid, wenn die Ware eingetroffen ist.")
+        "Purchase Order-0001 angelegt. Ich warte auf die Info vom Lager, ob die Ware eingegangen ist. "
+        "Sobald das Lager den Wareneingang freigibt, mache ich automatisch weiter.")
     assert messages == []          # no progress messages in the chat (CHAT_PROGRESS off)
     # buttons for the chat page
     labels = [a["label"] for a in first["waiting"]["actions"]]
-    assert labels == ["Ware ist da", "Abbrechen"]
+    assert labels == ["Abbrechen"]                 # only the warehouse confirms the goods
+    assert first["waiting"]["auto"] == "warehouse"
+
+    # typed in the chat: refused, still waiting
+    refused = AgentService.process_instruction("Ware ist da", pid, notify=messages.append)
+    assert refused["status"] == "waiting_for_event"
+    assert refused["message"].startswith("Das kann nur das Lager bestätigen")
     assert AgentService.pending_wait(pid)["stage"] == "goods_receipt"
 
-    # a click sends the button's message as a normal chat message
-    second = AgentService.process_instruction(first["waiting"]["actions"][0]["message"], pid,
-                                              notify=messages.append)
+    # the warehouse page releases the goods receipt
+    second = AgentService.resume_with_event(pid, "goods_received", {"text": "Lager meldet Wareneingang: 20 kg Mehl", "source": "warehouse",
+                                                                       "event_data": {"items": [{"item_code": "RM-FLOUR", "qty": 20}]}}, notify=messages.append)
     assert second["status"] == "waiting_for_event"
     assert second["message"] == (
         "Ich habe den Wareneingang Purchase Receipt-0001 angelegt. "
-        "Ich warte auf die Rechnung. Sobald sie im E-Mail-Postfach eingeht, mache ich automatisch weiter. "
+        "Ich warte auf die Rechnung. Sobald sie eingegangen ist, mache ich automatisch weiter. "
         "Du kannst sie auch manuell freigeben.")
     assert second["waiting"]["actions"][0] == {"label": "Manuell freigeben",
                                                "message": "Rechnung manuell freigeben", "kind": "confirm"}

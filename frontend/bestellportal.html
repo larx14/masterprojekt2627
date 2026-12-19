@@ -1,0 +1,152 @@
+<div id="bestellportal">
+
+  <!-- ================= KOPF ================= -->
+  <header class="bp-head">
+    <div class="bp-brand">
+      <span class="bp-logo" aria-hidden="true">🥨</span>
+      <div>
+        <h2>Bestellportal</h2>
+        <p>Bäckerei Peter · Lieferanten und Kunden</p>
+      </div>
+    </div>
+
+    <div class="bp-switch" role="tablist" aria-label="Ansicht">
+      <button type="button" role="tab" class="active" data-view="supplier" aria-selected="true">Ich bin Lieferant</button>
+      <button type="button" role="tab" data-view="customer" aria-selected="false">Ich bin Kunde</button>
+    </div>
+  </header>
+
+  <div id="bpToast" class="bp-toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- ================= LIEFERANT ================= -->
+  <section id="bpSupplier" class="bp-view">
+    <div class="bp-bar">
+      <label class="bp-field">
+        <span>Lieferant</span>
+        <select id="bpSupplierSelect"><option value="">Lädt …</option></select>
+      </label>
+      <p class="bp-hint">Offene Bestellungen der Bäckerei. Rechnung hochladen – der Agent bucht sie automatisch.</p>
+      <button type="button" id="bpSupplierRefresh" class="bp-btn ghost" title="Aktualisieren">↻ Aktualisieren</button>
+    </div>
+
+    <div id="bpPurchaseOrders" class="bp-cards"></div>
+    <input id="bpPdfInput" type="file" accept="application/pdf,.pdf" hidden>
+  </section>
+
+  <!-- ================= KUNDE ================= -->
+  <section id="bpCustomer" class="bp-view" hidden>
+    <div class="bp-bar">
+      <label class="bp-field">
+        <span>Kunde</span>
+        <select id="bpCustomerSelect"><option value="">Lädt …</option></select>
+      </label>
+      <p class="bp-hint">Bestellen, ändern oder stornieren – die Bäckerei bearbeitet es automatisch.</p>
+      <button type="button" id="bpCustomerRefresh" class="bp-btn ghost" title="Aktualisieren">↻ Aktualisieren</button>
+    </div>
+
+    <div class="bp-columns">
+
+      <!-- Bestellformular -->
+      <form id="bpOrderForm" class="bp-panel" autocomplete="off">
+        <div class="bp-panel-head">
+          <h3 id="bpFormTitle">Neue Bestellung</h3>
+          <button type="button" id="bpEditCancel" class="bp-btn ghost small" hidden>Bearbeiten abbrechen</button>
+        </div>
+
+        <div id="bpCatalog" class="bp-catalog"></div>
+
+        <!-- Schritt 2: prüfen und verbindlich abschicken -->
+        <div id="bpReview" class="bp-review" hidden>
+          <p class="bp-review-title">Bitte prüfen – erst mit „Verbindlich bestellen“ geht die Bestellung an die Bäckerei.</p>
+          <ul id="bpReviewItems"></ul>
+          <div id="bpReviewMeta" class="bp-order-meta"></div>
+        </div>
+
+        <div id="bpFormFields" class="bp-form-row">
+          <label class="bp-field">
+            <span>Liefertermin</span>
+            <input id="bpDeliveryDate" type="date" required>
+          </label>
+          <label class="bp-field grow">
+            <span>Sonderwünsche (optional)</span>
+            <textarea id="bpNote" rows="2" maxlength="500" placeholder="z. B. 20 Stück am Mittwoch, den Rest am Freitag · Lieferung an den Hintereingang"></textarea>
+            <small class="bp-small">Die Bäckerei setzt Wünsche zu dieser Bestellung automatisch um, soweit möglich. Preise und Konditionen bleiben unverändert.</small>
+          </label>
+        </div>
+
+        <div class="bp-form-foot">
+          <div class="bp-total">Summe <strong id="bpTotal">0,00 €</strong></div>
+          <div class="bp-form-buttons">
+            <button type="button" id="bpBack" class="bp-btn ghost" hidden>Zurück</button>
+            <button type="submit" id="bpSubmit" class="bp-btn primary">Bestellung prüfen</button>
+          </div>
+        </div>
+      </form>
+
+      <!-- Meine Bestellungen -->
+      <div class="bp-panel">
+        <div class="bp-panel-head"><h3>Meine Bestellungen</h3></div>
+        <div id="bpCustomerOrders" class="bp-orders"></div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= LIEFERANT: MELDUNG (Fenster) ================= -->
+  <div id="bpReportDialog" class="bp-overlay" hidden>
+    <form id="bpReportForm" class="bp-dialog wide" role="dialog" aria-modal="true" aria-labelledby="bpReportTitle" autocomplete="off">
+      <h3 id="bpReportTitle">Lieferung / Problem melden</h3>
+      <p class="bp-sub" id="bpReportOrder">–</p>
+
+      <div class="bp-kinds" role="radiogroup" aria-label="Art der Meldung">
+        <label><input type="radio" name="bpKind" value="partial" checked> <span>📦 Teillieferung<small>Nicht die ganze Menge lieferbar</small></span></label>
+        <label><input type="radio" name="bpKind" value="delay"> <span>⏳ Lieferverzug<small>Die Lieferung kommt später</small></span></label>
+        <label><input type="radio" name="bpKind" value="other"> <span>⚠️ Sonstiges Problem<small>Freie Beschreibung</small></span></label>
+      </div>
+
+      <div id="bpReportPartial">
+        <table>
+          <thead><tr><th>Artikel</th><th class="num">bestellt</th><th class="num">lieferbar</th></tr></thead>
+          <tbody id="bpReportItems"></tbody>
+        </table>
+      </div>
+
+      <label id="bpReportDelay" class="bp-field" hidden>
+        <span>Neuer Liefertermin</span>
+        <input id="bpReportDate" type="date">
+      </label>
+
+      <label class="bp-field">
+        <span id="bpReportTextLabel">Nachricht an die Bäckerei (optional)</span>
+        <textarea id="bpReportText" rows="3" maxlength="500" placeholder="z. B. Grund oder Hinweise"></textarea>
+      </label>
+
+      <div class="bp-dialog-buttons">
+        <button type="button" id="bpReportCancel" class="bp-btn ghost">Abbrechen</button>
+        <button type="submit" id="bpReportSubmit" class="bp-btn primary">Meldung senden</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ================= ZAHLUNG (Fenster) ================= -->
+  <div id="bpPayDialog" class="bp-overlay" hidden>
+    <form id="bpPayForm" class="bp-dialog" role="dialog" aria-modal="true" aria-labelledby="bpPayTitle" autocomplete="off">
+      <h3 id="bpPayTitle">Rechnung begleichen</h3>
+      <dl class="bp-pay-facts">
+        <dt>Rechnung</dt><dd id="bpPayInvoice">–</dd>
+        <dt>Offener Betrag</dt><dd id="bpPayOpen">–</dd>
+        <dt>Fällig am</dt><dd id="bpPayDue">–</dd>
+      </dl>
+      <label class="bp-field">
+        <span>Betrag in €</span>
+        <input id="bpPayAmount" type="text" inputmode="decimal" placeholder="z. B. 21,00" required>
+      </label>
+      <p class="bp-hint">Simuliert eine Überweisung: Die Bäckerei bucht den Zahlungseingang automatisch.</p>
+      <div class="bp-dialog-buttons">
+        <button type="button" id="bpPayCancel" class="bp-btn ghost">Abbrechen</button>
+        <button type="submit" id="bpPaySubmit" class="bp-btn primary">💶 Zahlung senden</button>
+      </div>
+    </form>
+  </div>
+
+</div>

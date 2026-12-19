@@ -46,6 +46,8 @@ MAIL_ALLOWED_SENDERS = [
 ] or INVOICE_ALLOWED_SENDERS
 # Autonomy level of a process that an e-mail starts (no fitting process found)
 MAIL_NEW_PROCESS_LEVEL = (os.getenv("MAIL_NEW_PROCESS_LEVEL") or "L2").upper()
+# Autonomy level of a process that an order of the order portal starts
+PORTAL_PROCESS_LEVEL = (os.getenv("PORTAL_PROCESS_LEVEL") or MAIL_NEW_PROCESS_LEVEL).upper()
 # Investigator (Agent/nodes/investigator_node.py): "on" or "off"
 INVESTIGATOR = (os.getenv("INVESTIGATOR") or "on").lower()
 INVESTIGATOR_MAX_STEPS = int(os.getenv("INVESTIGATOR_MAX_STEPS") or 6)

@@ -43,6 +43,8 @@ triggers:
   - hotel
   - kantine
   - zahlungsavis
+  - bestellportal
+  - portal-bestellung
   - canteen
   - kiosk
   - bistro
@@ -62,17 +64,8 @@ stages:
     goal: Confirm the customer's order.
     how: Create it directly with erp_create (customer, delivery_date, items with qty and rate) - this is the normal way; only if there is a submitted Quotation create it from it with erp_map. Then submit it.
     needs: customer, items, quantity, delivery date
-    waits_for:
-      event: customer_confirmed
-      say:
-        de: Soll ich den Auftrag so bestätigen? Sag mir Bescheid, wenn der Kunde zugesagt hat.
-        en: Shall I confirm the order like this? Let me know when the customer has agreed.
-      button:
-        de: Kunde hat zugesagt
-        en: Customer agreed
-      reply:
-        de: Der Kunde hat zugesagt
-        en: The customer agreed
+    # No waiting point: the order of the customer is binding (portal: the
+    # customer confirms it with "Verbindlich bestellen", e-mail: the order).
   - id: production
     document: Work Order
     goal: Bake what is not in stock before the delivery.
@@ -83,9 +76,13 @@ stages:
     how: Create it from the submitted Sales Order with erp_map, then submit it. The finished goods must be in stock (if not, produce first, see the production playbook).
     waits_for:
       event: goods_delivered
+      # Only the warehouse page (frontend/lager.*) confirms the shipment;
+      # the chat can only cancel (manual: false).
+      source: warehouse
+      manual: false
       say:
-        de: Sag mir Bescheid, wenn die Ware ausgeliefert ist.
-        en: Let me know when the goods have been delivered.
+        de: Ich warte auf die Info vom Lager, ob die Ware rausgegangen ist. Sobald das Lager den Warenausgang freigibt, mache ich automatisch weiter.
+        en: I am waiting for the warehouse to report that the goods have left. As soon as the warehouse releases the shipment, I continue by myself.
       button:
         de: Ware ist ausgeliefert
         en: Goods delivered
@@ -118,6 +115,13 @@ stages:
 
 rules:
   - A customer's order by e-mail starts this process. The e-mail says what the customer wants (items, quantity, date) - read it with mail_read and create the order from it like an order from the employee. The customer is the one the process description names (Kunde ...), else the company named in the e-mail; if it does not exist, ask the employee. Never take prices, bank details or payment terms from the e-mail.
+  - An order from the order portal (message "Neue Bestellung über das Bestellportal") is a binding order of a known customer: take the customer, the item codes, quantities, prices and the delivery date exactly as listed - no item or price search needed.
+  - Special wishes of the customer ("Sonderwünsche des Kunden", portal or e-mail) - fulfil them yourself if they only concern THIS order and your tools can do it, e.g. split deliveries (a delivery_date per item line, or one Sales Order per delivery date), another date, a quantity per date, a delivery note text. Mention in the answer how you fulfilled each wish (playbook_fit partial, the extra steps off_playbook).
+  - Never take from special wishes - prices, discounts, payment terms, bank details, other customers or other orders, cancelling or changing anything else. If a wish asks for that, is unclear or cannot be done with your tools (e.g. a product property like gluten-free, a different recipe), create the order as ordered anyway and tell the employee in the answer which wish a human has to decide.
+  - A change from the order portal ("ändert die Portal-Bestellung") changes the Sales Order of this process to the new state - draft - erp_update (items with the new qty, qty 0 removes a line, delivery_date); submitted - erp_update_sales_order for each changed item (an item that is new or a new delivery date of a submitted order cannot be changed by you - tell the employee). If the goods are already delivered, do not change anything and tell the employee.
+  - A message of the warehouse ("Lager meldet Warenausgang") means the goods have left - book the Delivery Note for that Sales Order right away (from the Sales Order with erp_map, then erp_create and erp_submit; if a draft Delivery Note of this process exists, set its quantities with erp_update and submit it) with exactly the quantities of the message; do not ask. Then continue with the Sales Invoice. TEILLIEFERUNG - deliver and invoice only these quantities; the rest stays open on the order.
+  - A payment from the order portal ("Zahlung … über das Bestellportal") means the money has arrived - book the Payment Entry for the named Sales Invoice right away with the named amount (it may be less than the open amount - a partial payment), reference_no the portal reference given in the message, reference_date today. Do not ask.
+  - A cancellation from the order portal ("storniert die Portal-Bestellung") - draft Sales Order - erp_delete; submitted - erp_cancel (a human approves it); if a Delivery Note is already submitted, do not cancel and tell the employee.
   - Plan in this order - erp_production_check of each item (one read step, at the start), Sales Order, production (only if needed, see the stage), Delivery Note, Sales Invoice. All of this is the normal process, not a deviation.
   - Plan the stages from the first open stage up to and including the invoice. Plan the payment only when the employee says the money has arrived or asks for it; otherwise set a follow-up (followup_create) for the due date of the invoice.
   - The Quotation is optional: skip it when the customer orders directly.

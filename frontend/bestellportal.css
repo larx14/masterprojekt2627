@@ -1,0 +1,418 @@
+/* =========================================================
+   Bestellportal – Styles (alles unter #bestellportal gescoped,
+   gleiche Farben wie die AI Process App)
+   ========================================================= */
+
+#bestellportal {
+  --primary: #3b5bfd;
+  --primary-600: #2f4ae0;
+  --primary-50: #eef2ff;
+  --green: #22c55e;
+  --green-600: #16a34a;
+  --green-50: #ecfdf3;
+  --red: #ef4444;
+  --red-50: #fef2f2;
+  --orange: #f59e0b;
+  --orange-50: #fff7e6;
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #64748b;
+  --muted-2: #94a3b8;
+  --border: #e5e9f2;
+  --bg: #f8f9fc;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .06);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  min-height: 560px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .08);
+}
+
+#bestellportal *,
+#bestellportal *::before,
+#bestellportal *::after { box-sizing: border-box; }
+
+#bestellportal [hidden] { display: none !important; }
+
+#bestellportal h2,
+#bestellportal h3,
+#bestellportal p { margin: 0; }
+
+/* ---------- Kopf ---------- */
+
+#bestellportal .bp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+#bestellportal .bp-brand { display: flex; align-items: center; gap: 12px; }
+
+#bestellportal .bp-logo {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--primary-50);
+  font-size: 22px;
+}
+
+#bestellportal .bp-brand h2 { font-size: 18px; font-weight: 700; }
+#bestellportal .bp-brand p { color: var(--muted); font-size: 13px; }
+
+#bestellportal .bp-switch {
+  display: inline-flex;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+#bestellportal .bp-switch button {
+  border: 0;
+  padding: 8px 16px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#bestellportal .bp-switch button.active { background: var(--primary); color: #fff; }
+
+/* ---------- Leiste ---------- */
+
+#bestellportal .bp-view { display: flex; flex-direction: column; gap: 16px; }
+
+#bestellportal .bp-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
+}
+
+#bestellportal .bp-hint { flex: 1; min-width: 220px; color: var(--muted); font-size: 13px; padding-bottom: 8px; }
+
+#bestellportal .bp-field { display: flex; flex-direction: column; gap: 4px; min-width: 220px; }
+#bestellportal .bp-field.grow { flex: 1; }
+#bestellportal .bp-field span { font-size: 12px; font-weight: 600; color: var(--muted); }
+
+#bestellportal textarea {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+#bestellportal textarea:focus { outline: 2px solid var(--primary-50); border-color: var(--primary); }
+#bestellportal .bp-small { color: var(--muted-2); font-size: 11.5px; }
+
+#bestellportal select,
+#bestellportal input[type="text"],
+#bestellportal input[type="date"],
+#bestellportal input[type="number"] {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+}
+
+#bestellportal select:focus,
+#bestellportal input:focus { outline: 2px solid var(--primary-50); border-color: var(--primary); }
+
+/* ---------- Buttons ---------- */
+
+#bestellportal .bp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#bestellportal .bp-btn.small { height: 30px; padding: 0 10px; font-size: 13px; }
+#bestellportal .bp-btn.primary { background: var(--primary); color: #fff; }
+#bestellportal .bp-btn.primary:hover { background: var(--primary-600); }
+#bestellportal .bp-btn.ghost { background: #fff; border-color: var(--border); color: var(--text-2); }
+#bestellportal .bp-btn.ghost:hover { border-color: var(--muted-2); }
+#bestellportal .bp-btn.danger { background: #fff; border-color: #fecaca; color: var(--red); }
+#bestellportal .bp-btn.danger:hover { background: var(--red-50); }
+#bestellportal .bp-btn:disabled { opacity: .55; cursor: default; }
+
+/* ---------- Karten (Lieferant) ---------- */
+
+#bestellportal .bp-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
+
+#bestellportal .bp-card,
+#bestellportal .bp-panel,
+#bestellportal .bp-order {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: var(--shadow);
+}
+
+#bestellportal .bp-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+
+#bestellportal .bp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+#bestellportal .bp-card-head strong { font-size: 15px; }
+#bestellportal .bp-sub { color: var(--muted); font-size: 12.5px; }
+
+#bestellportal .bp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+#bestellportal .bp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#bestellportal .bp-chip.green { background: var(--green-50); color: var(--green-600); }
+#bestellportal .bp-chip.orange { background: var(--orange-50); color: #b45309; }
+#bestellportal .bp-chip.red { background: var(--red-50); color: var(--red); }
+#bestellportal .bp-chip.blue { background: var(--primary-50); color: var(--primary-600); }
+
+#bestellportal table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#bestellportal th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 4px 6px; }
+#bestellportal td { padding: 5px 6px; border-top: 1px solid var(--border); }
+#bestellportal td.num,
+#bestellportal th.num { text-align: right; white-space: nowrap; }
+
+#bestellportal .bp-card-foot { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+#bestellportal .bp-invoice-note { font-size: 12.5px; color: var(--muted); }
+
+/* ---------- Kunde ---------- */
+
+#bestellportal .bp-columns { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+
+@media (max-width: 960px) {
+  #bestellportal .bp-columns { grid-template-columns: 1fr; }
+}
+
+#bestellportal .bp-panel { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+#bestellportal .bp-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+#bestellportal .bp-panel-head h3 { font-size: 15px; }
+
+#bestellportal form.editing { border-color: var(--orange); box-shadow: 0 0 0 3px var(--orange-50); }
+
+#bestellportal .bp-catalog { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+
+#bestellportal .bp-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 124px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+#bestellportal .bp-item:first-child { border-top: 0; }
+#bestellportal .bp-item.selected { background: var(--primary-50); }
+#bestellportal .bp-item-name { font-weight: 600; }
+#bestellportal .bp-item-code { color: var(--muted); font-size: 12px; }
+#bestellportal .bp-price { color: var(--text-2); font-size: 13px; white-space: nowrap; }
+
+#bestellportal .bp-stepper { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff; }
+
+#bestellportal .bp-stepper button {
+  width: 32px;
+  height: 34px;
+  border: 0;
+  background: #f8fafc;
+  color: var(--text-2);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+#bestellportal .bp-stepper button:hover { background: #eef2f7; }
+
+#bestellportal .bp-stepper input {
+  width: 60px;
+  height: 34px;
+  border: 0;
+  border-radius: 0;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+
+#bestellportal .bp-stepper input::-webkit-outer-spin-button,
+#bestellportal .bp-stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+#bestellportal .bp-form-row { display: flex; gap: 12px; flex-wrap: wrap; }
+#bestellportal .bp-form-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+#bestellportal .bp-total { color: var(--muted); }
+#bestellportal .bp-total strong { color: var(--text); font-size: 18px; margin-left: 6px; }
+
+#bestellportal .bp-orders { display: flex; flex-direction: column; gap: 10px; }
+#bestellportal .bp-order { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-shadow: none; }
+#bestellportal .bp-order.cancelled { opacity: .65; }
+#bestellportal .bp-order ul { margin: 0; padding-left: 18px; color: var(--text-2); }
+#bestellportal .bp-order-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12.5px; }
+#bestellportal .bp-order-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+#bestellportal .bp-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--red); }
+
+#bestellportal a { color: var(--primary); text-decoration: none; font-weight: 600; }
+#bestellportal a:hover { text-decoration: underline; }
+
+/* ---------- Prüfen-Schritt ---------- */
+
+#bestellportal .bp-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid #c7d2fe;
+  border-radius: 12px;
+  background: var(--primary-50);
+}
+
+#bestellportal .bp-review-title { font-weight: 600; color: var(--primary-600); }
+#bestellportal .bp-review ul { margin: 0; padding-left: 18px; }
+#bestellportal .bp-form-buttons { display: flex; gap: 8px; }
+
+/* ---------- Rechnung im Auftrag ---------- */
+
+#bestellportal .bp-invoice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 13px;
+}
+
+/* ---------- Zahlungsfenster ---------- */
+
+#bestellportal .bp-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, .45);
+}
+
+#bestellportal .bp-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(420px, 100%);
+  padding: 20px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, .25);
+}
+
+#bestellportal .bp-dialog.wide { width: min(560px, 100%); max-height: calc(100vh - 32px); overflow: auto; }
+#bestellportal .bp-dialog h3 { font-size: 17px; }
+
+#bestellportal .bp-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+
+#bestellportal .bp-kinds label {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+#bestellportal .bp-kinds label:has(input:checked) { border-color: var(--primary); background: var(--primary-50); }
+#bestellportal .bp-kinds small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+#bestellportal .bp-kinds input { margin-top: 2px; }
+#bestellportal #bpReportItems input { width: 90px; height: 32px; text-align: right; }
+
+@media (max-width: 560px) {
+  #bestellportal .bp-kinds { grid-template-columns: 1fr; }
+}
+
+#bestellportal .bp-reports { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+#bestellportal .bp-dialog .bp-field { min-width: 0; }
+#bestellportal .bp-dialog .bp-hint { padding: 0; }
+#bestellportal .bp-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+
+#bestellportal .bp-pay-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: 13.5px; }
+#bestellportal .bp-pay-facts dt { color: var(--muted); }
+#bestellportal .bp-pay-facts dd { margin: 0; font-weight: 600; }
+
+/* ---------- Leer / Laden / Meldung ---------- */
+
+#bestellportal .bp-empty {
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--muted);
+  text-align: center;
+}
+
+#bestellportal .bp-toast {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #bbf7d0;
+  background: var(--green-50);
+  color: #14532d;
+  box-shadow: var(--shadow);
+}
+
+#bestellportal .bp-toast.error { border-color: #fecaca; background: var(--red-50); color: #7f1d1d; }
+#bestellportal .bp-toast.info { border-color: #fde68a; background: var(--orange-50); color: #78350f; }
+
+#bestellportal .bp-spin {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: bp-spin .7s linear infinite;
+}
+
+@keyframes bp-spin { to { transform: rotate(360deg); } }

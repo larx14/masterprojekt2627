@@ -47,6 +47,18 @@ def get_all_processes():
         )
 
 
+@router.get("/message-counts")
+def get_message_counts():
+    """{process_id: number of agent messages} for the unread numbers of the
+    process list, in one query. Defined before /{process_id}."""
+    from services.chat_service import ChatService
+
+    try:
+        return ChatService.agent_message_counts()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Message counts could not be loaded: {e}")
+
+
 @router.get("/activity")
 def get_all_activity():
     """

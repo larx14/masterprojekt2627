@@ -123,9 +123,10 @@ def test_buttons_in_the_chat_language():
     from Agent.waiting import quick_replies
     payload = wait_payload({}, P2P["stages"][2])
     actions = quick_replies(payload)["actions"]
-    assert [a["label"] for a in actions] == ["Ware ist da", "Abbrechen"]
-    assert parse_wait_answer(actions[0]["message"]) == "confirmed"
-    assert parse_wait_answer(actions[1]["message"]) == "cancel"
+    # goods: only the warehouse confirms, the chat can only cancel
+    assert [a["label"] for a in actions] == ["Abbrechen"]
+    assert parse_wait_answer(actions[0]["message"]) == "cancel"
+    assert payload["auto"] == "warehouse" and payload["manual"] is False
     invoice = quick_replies(wait_payload({}, P2P["stages"][3]))["actions"][0]
     assert invoice["label"] == "Manuell freigeben" and parse_wait_answer(invoice["message"]) == "confirmed"
 
@@ -234,7 +235,11 @@ def test_run_pauses_before_goods_receipt_and_invoice(graph):
     assert len(tool.calls) == 2
 
     # 3. Goods received (with a note) -> receipt, then wait for the invoice
-    payload = _run(g, Command(resume={"text": "hab ich erhalten, nur 18 kg"}), config)
+    # in the chat: refused (only the warehouse may confirm), nothing written
+    payload = _run(g, Command(resume={"text": "hab ich erhalten"}), config)
+    assert payload["stage"] == "goods_receipt" and payload["note"].startswith("Das kann nur das Lager")
+    assert len(tool.calls) == 2
+    payload = _run(g, Command(resume={"text": "hab ich erhalten, nur 18 kg", "source": "warehouse"}), config)
     assert payload["stage"] == "invoice"
     # only the new document, not the ones already named
     assert [d["doctype"] for d in payload["created"]] == ["Purchase Receipt"]
@@ -313,3 +318,22 @@ def test_every_wait_button_of_every_playbook_confirms():
                 assert parse_wait_answer(text) == "confirmed", (playbook["id"], text)   # also without stage
                 checked += 1
     assert checked >= 10
+
+
+def test_payment_started_by_the_customer_does_not_wait():
+    """Portal payment: create the Payment Entry, then submit it - one stage, no question."""
+    from Agent.waiting import stage_to_wait_for
+    playbook = {"stages": [{"id": "invoice", "document": "Sales Invoice"},
+                           {"id": "payment", "document": "Payment Entry",
+                            "waits_for": {"event": "payment_received"}}]}
+    tools = [{"name": "erp_create", "risk": "draft"}, {"name": "erp_submit", "risk": "submit"}]
+    state = {"available_tools": tools,
+             "plan": [{"id": "s1", "tool": "erp_create", "description": "Create the Payment Entry"},
+                      {"id": "s2", "tool": "erp_submit", "description": "Submit the Payment Entry"}],
+             "step_results": {"s1": {"status": "completed", "result": {"doctype": "Payment Entry", "name": "P"}}}}
+    assert stage_to_wait_for(state, state["plan"][1], playbook) is None
+
+    # the run went through the invoice first: then it waits for the payment
+    state["plan"].insert(0, {"id": "s0", "tool": "erp_submit", "description": "Submit the Sales Invoice"})
+    state["step_results"]["s0"] = {"status": "completed", "result": {"doctype": "Sales Invoice", "name": "I"}}
+    assert stage_to_wait_for(state, state["plan"][2], playbook)["id"] == "payment"

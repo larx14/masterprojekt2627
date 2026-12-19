@@ -33,6 +33,20 @@ class ChatService:
         )
 
     @staticmethod
+    def agent_message_counts():
+        """{process_id: number of messages not written by the user} - one query for
+        the red unread numbers of the process list (instead of loading every chat)."""
+        rows = db.execute(
+            """
+            SELECT process_id, count(*)
+            FROM public.chat_messages
+            WHERE role <> 'user'
+            GROUP BY process_id
+            """
+        )
+        return {str(row[0]): int(row[1]) for row in rows or []}
+
+    @staticmethod
     def run_agent(process_id, message, new_run=False):
         """
         Läuft im Hintergrund. Die User-Nachricht wurde schon gespeichert.

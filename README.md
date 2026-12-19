@@ -116,6 +116,27 @@ Lager: Fertigware `Finished Goods Bakehouse - MP`, Produktion `Bakehouse WIP - M
 - `erp_cancel`: gebuchten Beleg stornieren (docstatus 2). Harte Regel `cancel_document` (`approve_cancel`): immer Freigabe durch einen Menschen. Hängen gebuchte Folgebelege dran, zuerst diese stornieren.
 - `erp_delete`: nur Entwürfe löschen. Gebuchte Belege werden nie gelöscht.
 
+## Bestellportal
+
+Eigene Seite in ERPNext (`frontend/bestellportal.html/.css/.js`, Custom HTML Block wie die Chat-Seite). Backend: `services/portal_service.py`, `api/portal_routes.py` (`/portal/...`), Tabelle `sql/008_portal_orders.sql`.
+
+- **Lieferant**: sieht die offenen Bestellungen der Bäckerei. „Rechnung hochladen (Demo)" erzeugt die Rechnung aus der Bestellung (erhaltene, sonst bestellte Menge), „PDF hochladen" nimmt eine PDF im Format von `Mail/RECHNUNGSFORMAT.md`. Beides läuft wie eine Rechnungs-Mail (`invoice_service.submit_invoice`): der wartende Prozess läuft weiter.
+- **Kunde**: bestellt aus dem Sortiment (B2B-Preise), ändert oder storniert. Das Portal legt selbst nichts in ERPNext an: es startet einen Prozess „Portal-Bestellung: <Kunde>" bzw. schickt dem Agenten eine Nachricht; der Agent legt den Kundenauftrag an bzw. ändert/storniert ihn (Governance wie immer). Ist der Prozess beschäftigt oder wartet eine Freigabe, wird die Nachricht später zugestellt (Scheduler).
+- Bestellen in zwei Schritten: „Bestellung prüfen" zeigt die Zusammenfassung, erst „Verbindlich bestellen" schickt sie ab. Deshalb gibt es im Verkaufs-Playbook keinen Wartepunkt „Kunde hat zugesagt" mehr.
+- „Rechnung begleichen": Fenster mit offenem Betrag, der Kunde trägt den Betrag selbst ein, „Zahlung senden" schickt dem Agenten die Zahlung (Referenz `PORTAL-<Bestellung>-<n>`); der Agent bucht den Zahlungseingang (Teilzahlung möglich). Spalte `payments`: `sql/009_portal_payments.sql`.
+- **Sonderwünsche** (Kunde, Freitext): gelten nur für diese Bestellung. Der Agent setzt um, was mit seinen Werkzeugen geht (z. B. Teillieferungen, Liefertermin je Position) und meldet den Rest dem Mitarbeiter. Preise, Rabatte, Zahlungsbedingungen, Bankdaten und andere Aufträge werden nie aus dem Text übernommen (Playbook `order_to_cash`).
+- **Lieferung / Problem melden** (Lieferant): Teillieferung (lieferbare Menge je Artikel), Lieferverzug (neues Datum) oder sonstiges Problem. Geht an den Prozess der Bestellung; der Agent reduziert die Bestellung, bestellt den Rest woanders, setzt eine Wiedervorlage o. Ä. (Playbook `purchase_to_pay`). Tabelle `sql/010_portal_reports.sql`.
+- `.env`: `PORTAL_PROCESS_LEVEL` (Autonomiestufe neuer Portal-Prozesse, Standard wie `MAIL_NEW_PROCESS_LEVEL`).
+
+## Lager-UI
+
+Eigene Seite in ERPNext (`frontend/lager.html/.css/.js`, Custom HTML Block). Backend: `services/warehouse_service.py`, `api/warehouse_routes.py` (`/warehouse/...`), Tabelle `sql/011_warehouse_events.sql`.
+
+- Angezeigt wird nur, was **gerade wartet**: Bestellungen bzw. Kundenaufträge, deren Prozess am Wartepunkt „Ware eingetroffen" (`goods_received`) bzw. „Ware ausgeliefert" (`goods_delivered`) steht. Andere offene Belege in ERPNext erscheinen nicht.
+- **Wareneingang**: wartende Bestellungen (Purchase Order) mit bestellter und erhaltener Menge; Menge „jetzt erhalten" eintragen → „Wareneingang freigeben".
+- **Warenausgang**: wartende Kundenaufträge (Sales Order); Menge „jetzt versendet" → „Warenausgang freigeben".
+- Die Meldung geht als Nachricht an den Prozess der Bestellung; der Agent bucht Purchase Receipt bzw. Delivery Note mit genau diesen Mengen (Teilmengen möglich, Rest bleibt offen). Ersetzt die Chat-Antworten „Ware ist eingetroffen" / „Ware ist raus": die Wartepunkte `goods_received` / `goods_delivered` haben in den Playbooks `source: warehouse` und `manual: false`. Der Chat zeigt dort „Ich warte auf die Info vom Lager …" und nur „Abbrechen"; eine Bestätigung im Chat lehnt der Agent ab. Die Lager-Meldung setzt den wartenden Lauf direkt fort (wie die Rechnungs-Mail). Ist der Prozess beschäftigt, stellt der Scheduler die Meldung später zu.
+
 ## Wartepunkte
 
 Nach der Bestellung wartet der Agent auf die Ware, nach dem Wareneingang

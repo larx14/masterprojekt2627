@@ -233,8 +233,9 @@ def of_process(process_id: str) -> list[dict[str, Any]]:
 
 def message_for(row: dict[str, Any]) -> str:
     """Chat message that wakes the agent up."""
-    return (f"⏰ Wiedervorlage (#{row['id']}): {row['reason']}\n"
-            "Prüfe die aktuelle Lage und entscheide, ob etwas zu tun ist.")
+    return (f"⏰ Wiedervorlage (#{row['id']}) ist fällig. Aufgabe: {row['reason']}\n"
+            "Erledige sie jetzt. Prüfe dazu die aktuelle Lage; ist nur eine Auskunft "
+            "gefragt, hole die Daten und antworte.")
 
 
 def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:

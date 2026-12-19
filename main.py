@@ -9,17 +9,22 @@ Start (from this folder, .venv active):
 """
 
 import os
+import time
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+
+from Agent.tools.erpnext_client import REQUEST_COUNT
 
 from api.process_routes import router as process_router
 from api.chat_routes import router as chat_router
 from api.mail_routes import router as mail_router
 from api.dashboard_routes import router as dashboard_router
 from api.agenda_routes import router as agenda_router
+from api.portal_routes import router as portal_router
+from api.warehouse_routes import router as warehouse_router
 from Mail import poller
 from autonomy import scheduler
 
@@ -58,6 +63,26 @@ app.add_middleware(
 )
 
 
+# Langsame Anfragen in der Konsole melden (Dauer + Zahl der ERPNext-Anfragen),
+# um Performance-Probleme zu finden. Grenze: SLOW_REQUEST_MS in .env (Standard 1000).
+SLOW_REQUEST_MS = int(os.getenv("SLOW_REQUEST_MS", "1000"))
+
+
+@app.middleware("http")
+async def log_slow_requests(request: Request, call_next):
+    counter = [0]
+    token = REQUEST_COUNT.set(counter)
+    start = time.perf_counter()
+    try:
+        return await call_next(request)
+    finally:
+        ms = (time.perf_counter() - start) * 1000
+        REQUEST_COUNT.reset(token)
+        if ms >= SLOW_REQUEST_MS:
+            print(f"Langsam: {request.method} {request.url.path} {ms:,.0f} ms, "
+                  f"{counter[0]} ERPNext-Anfragen")
+
+
 # Basis-Endpunkte
 @app.get("/")
 def root():
@@ -78,3 +103,5 @@ app.include_router(chat_router)
 app.include_router(mail_router)
 app.include_router(dashboard_router)
 app.include_router(agenda_router)
+app.include_router(portal_router)
+app.include_router(warehouse_router)

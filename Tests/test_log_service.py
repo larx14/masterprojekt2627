@@ -33,7 +33,7 @@ def test_log_of_a_chat_with_waiting_point(graph, monkeypatch):
     monkeypatch.setattr(log_service, "load_decisions", rows)
 
     AgentService.process_instruction("Beschaffe 20 kg Mehl", PID)
-    AgentService.process_instruction("hab ich erhalten", PID)
+    AgentService.resume_with_event(PID, "goods_received", {"text": "hab ich erhalten", "source": "warehouse"})
 
     log = LogService.get_log(PID)
     kinds = [line["kind"] for line in log["lines"]]

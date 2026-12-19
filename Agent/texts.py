@@ -32,6 +32,7 @@ TEXTS = {
         "created_one": "Ich habe {docs} angelegt.",
         "and": "und",
         "keep_waiting": "Okay, ich warte.",
+        "warehouse_only": "Das kann nur das Lager bestätigen – bitte den Wareneingang bzw. Warenausgang auf der Lager-Seite freigeben.",
         "invoice_disputed": ("Ich habe die Rechnung {bill_no} nicht gebucht, weil sie nicht zu "
                              "Bestellung und Wareneingang passt. Bitte kläre das mit dem Lieferanten."),
         "not_understood": "Das habe ich nicht verstanden.",
@@ -53,6 +54,7 @@ TEXTS = {
         "created_one": "I created {docs}.",
         "and": "and",
         "keep_waiting": "Okay, I keep waiting.",
+        "warehouse_only": "Only the warehouse can confirm this - please release the goods movement on the warehouse page.",
         "invoice_disputed": ("I did not book the invoice {bill_no} because it does not match order "
                              "and goods receipt. Please clarify it with the supplier."),
         "not_understood": "I did not understand that.",
