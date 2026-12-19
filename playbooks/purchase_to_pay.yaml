@@ -64,7 +64,7 @@ stages:
   - id: order
     document: Purchase Order
     goal: Order the goods from the supplier.
-    how: Create it from the submitted Material Request with erp_map (mapping_args supplier), set the rate per item, then submit it.
+    how: Create it from the submitted Material Request with erp_map (mapping_args supplier), set the rate per item, then submit it. Keep the supplier of the erp_map draft in the Purchase Order.
     needs: supplier and price per unit (see lookups)
   - id: goods_receipt
     document: Purchase Receipt
@@ -151,10 +151,13 @@ choices:
     rule: take the item ordered most often (erp_buying_options, most_likely true)
   supplier:
     when: the employee names no supplier
-    rule: take the cheapest supplier of the item (erp_buying_options, cheapest_supplier)
+    rule: take the cheapest supplier of the item whose minimum order the order reaches (erp_buying_options offers, cheapest first; the ordered quantity is at least the offer's minimum_order_qty, an offer without minimum_order_qty has no minimum); if no supplier reaches its minimum, the cheapest supplier (cheapest_supplier)
   price:
     when: the employee names no price
     rule: take the rate of the chosen supplier from erp_buying_options (its offer; if it has none, list_rate)
+  packaging:
+    when: the quantity is not a whole number of packages of the item (erp_buying_options packaging, e.g. 1 Bag = 25 Kg)
+    rule: round the quantity up to the next whole package, still in the stock unit (e.g. 30 Kg -> 50 Kg), also if the employee named the quantity (suppliers only sell whole packages), already in the Material Request; do not set uom or conversion_factor
   invoice_number:
     when: the employee gives no supplier invoice number (bill_no)
     rule: take the next number of this supplier (erp_next_number, doctype Purchase Invoice, field bill_no)

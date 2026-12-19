@@ -58,3 +58,5 @@ pypdf
 reportlab
 langchain-openai
 langchain-anthropic
+holidays
+langchain-google-genai==4.5.1

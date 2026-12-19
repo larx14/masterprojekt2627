@@ -12,6 +12,15 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from Agent.state import PlanningState
+from Governance import rule_context
+from Governance.config import get_config
+from Governance.risk import classify_risk
+from Governance.rules import (
+    check_business_rules,
+    has_blocking_rule_hit,
+)
+from policy.loader import load_rules
+from autonomy import kill_switch
 
 
 def _now() -> str:
@@ -106,6 +115,130 @@ def _is_authorized(
             )
 
     return False
+
+
+def _check_execution_business_policy(
+    state: PlanningState,
+    action: dict[str, Any],
+    specification: dict[str, Any],
+) -> str | None:
+    """
+    Recheck current business policies before execution.
+
+    Return an error message if execution is not permitted.
+    Return None if the action satisfies the business policies.
+    """
+
+    try:
+
+        cfg = get_config()
+
+        if not cfg.get("business_policy_enabled", False):
+            return None
+
+        risk = classify_risk(
+            specification,
+            action.get("args") or {},
+            cfg,
+        )
+
+        if risk == "read":
+            return None
+
+        governance = state.get("governance") or {}
+
+        # A previously blocked action must not be executed.
+        if (
+            governance.get("decision") == "blocked"
+            or has_blocking_rule_hit(
+                governance.get("rule_hits") or []
+            )
+        ):
+            return (
+                "The action was blocked by a "
+                "non-overridable business policy."
+            )
+
+        # Human approval must refer to the exact final action.
+        if state.get("status") == "approved":
+
+            approved_action = governance.get("final_action")
+
+            if (
+                not isinstance(approved_action, dict)
+                or _identity(approved_action) != _identity(action)
+            ):
+                return (
+                    "Human approval does not match "
+                    "the final executable action."
+                )
+
+        """# Order modifications require separate validation.
+        if action.get("tool") == "erp_update_order":
+            return (
+                "Purchase order modification policy validation "
+                "has not been integrated yet."
+            )"""
+        
+        business_cfg = load_rules()
+
+        # Refresh the business context before execution.
+        ctx = rule_context.build(
+            action=action,
+            risk=risk,
+            state=state,
+            cfg=cfg,
+            business_cfg=business_cfg,
+        )
+
+        if ctx.error:
+            return (
+                "Business rule data unavailable: "
+                f"{ctx.error}"
+            )
+
+        rule_hits = check_business_rules(
+            action=ctx.action,
+            risk=risk,
+            facts=ctx.facts,
+            cfg=business_cfg,
+            raw_action=action,
+        )
+
+        # Hard constraints cannot be overridden.
+        if has_blocking_rule_hit(rule_hits):
+            return (
+                "Business constraints violated: "
+                f"{', '.join(rule_hits)}."
+            )
+
+        # Approval requirements must also remain valid.
+        if rule_hits:
+
+            previous_hits = set(
+                governance.get("rule_hits") or []
+            )
+
+            approved = (
+                state.get("status") == "approved"
+                and governance.get("human_action") == "approve"
+                and set(rule_hits).issubset(previous_hits)
+            )
+
+            if not approved:
+                return (
+                    "Business policy approval required: "
+                    f"{', '.join(rule_hits)}."
+                )
+
+        return None
+
+    except Exception as exc:
+
+        return (
+            "Business policy validation failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
 
 
 def _normalize_result(
@@ -307,11 +440,33 @@ def executor(
             f"Tool '{tool_name}' does not support invoke()."
         )
 
+    # Revalidate the exact action immediately before execution.
+    policy_error = _check_execution_business_policy(
+        state=state,
+        action=action,
+        specification=specification,
+    )
+
+    if policy_error is not None:
+        return blocked(policy_error)
+
     # Tools that work on "this process" (e-mail drafts, follow-ups, notes)
     # get the process id from the state, never from the LLM.
     call_args = deepcopy(action["args"])
     if specification.get("context") == "process":
         call_args["process_id"] = state.get("process_id")
+
+
+    # Emergency stop cannot be overridden by governance
+    # or human approval.
+
+    stop_reason = kill_switch.write_block_reason(
+    specification
+    )
+
+    if stop_reason is not None:
+
+        return blocked(stop_reason)
 
     # Execute exactly one tool invocation.
     try:

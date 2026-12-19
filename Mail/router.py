@@ -81,7 +81,7 @@ def _create_process(mail: IncomingMail) -> str:
     subject = (mail.subject or "(ohne Betreff)").strip()
     return ProcessService.create_process(f"E-Mail: {subject}"[:80],
                                          process_description(mail, sender_role(mail.sender)),
-                                         MAIL_NEW_PROCESS_LEVEL)
+                                         MAIL_NEW_PROCESS_LEVEL,  origin="mail",)
 
 
 def _deliver_default(process_id: str, message: str, source: str) -> str:

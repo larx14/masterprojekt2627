@@ -29,6 +29,7 @@ from Governance.chat_format import collect_names, collect_suggestions
 from Governance.config import get_config
 from Governance.fingerprint import find_reference
 from Governance.labels import label_review, same_as_proposal, winner_key
+from Governance.rules import has_blocking_rule_hit
 
 
 ANSWERS = ("approve", "select", "edit", "reject", "provide_info")
@@ -42,6 +43,18 @@ def validate_answer(answer: Any, g: dict[str, Any]) -> str | None:
         return f"Unknown answer. Allowed: {', '.join(ANSWERS)}."
 
     kind = answer["action"]
+
+    # Non-overridable business constraints cannot be
+    # bypassed by human approval or modification.
+    if (
+        g.get("decision") == "blocked"
+        or has_blocking_rule_hit(g.get("rule_hits") or [])
+    ):
+        if kind != "reject":
+            return (
+                "The action violates a non-overridable "
+                "business policy and cannot be approved."
+            )
 
     # Incomplete proposals must not be executed unchanged.
     if g.get("decision") == "needs_human" and kind in ("approve", "select"):

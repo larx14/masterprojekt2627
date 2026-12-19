@@ -59,7 +59,7 @@ LangGraph verwirft Keys, die nicht im State-Schema stehen. Ohne diese Zeile komm
 
 ```python
 def get_deepseek(temperature: float = 0):
-    return ChatDeepSeek(model="deepseek-chat", api_key=DEEPSEEK_API_KEY, temperature=temperature)
+    return ChatDeepSeek(model="deepseek-flash", api_key=DEEPSEEK_API_KEY, temperature=temperature)
 ```
 
 ### 3. `Agent/nodes/action_preparer_node.py`

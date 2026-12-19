@@ -23,6 +23,10 @@ class PlanningState(GovernanceFields, total=False):
     playbook_id: str | None              # process playbook of this run (Agent/playbooks.py)
     # process_id, autonomy_level: see GovernanceFields
 
+    # Trigger metadata of the current agent run.
+    trigger: str
+    trigger_context: dict[str, Any]
+
     # --- Investigation (Agent/nodes/investigator_node.py) ---
     situation: dict[str, Any]            # Lagebild: summary, findings, open_questions, is_exception, options
 
@@ -64,3 +68,4 @@ class PlanningState(GovernanceFields, total=False):
 
     # Decision history of the whole chat (appended, never reset)
     history: Annotated[list[dict[str, Any]], operator.add]
+

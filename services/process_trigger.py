@@ -23,21 +23,51 @@ import threading
 from typing import Callable
 
 from services.activity_service import ActivityService
+import logging
+
+from services.trigger_context import (
+    TriggerContext,
+    build_trigger_context,
+)
+from autonomy import kill_switch
 
 
-STATUS_TEXT = {"mail": "E-Mail eingegangen …", "followup": "Wiedervorlage …",
-               "portal": "Bestellportal …", "warehouse": "Lager …"}
+logger = logging.getLogger(__name__)
+
+
+STATUS_TEXT = {"mail": "E-Mail eingegangen …", "followup": "Wiedervorlage …", "human": "Neue Nachricht …",  "goal": "Unternehmensziel überprüfen …", "web": "Neue Anfrage eingegangen …", "external": "Externes Ereignis eingegangen …",
+               "portal": "Bestellportal …", "warehouse": "Lager …",
+}
 
 # runner(process_id, message): runs the agent (default: background thread)
-Runner = Callable[[str, str], None]
+#Runner = Callable[[str, str], None]
+Runner = Callable[ [str, str, TriggerContext],  None,]
 
-
-def _run_in_background(process_id: str, message: str) -> None:
+"""def _run_in_background(process_id: str, message: str) -> None:
     from services.chat_service import ChatService
     threading.Thread(
         target=ChatService.run_agent,
         args=(process_id, message),
         kwargs={"new_run": True},
+        daemon=True,
+    ).start()
+    """
+
+def _run_in_background(
+    process_id: str,
+    message: str,
+    trigger_context: TriggerContext,
+) -> None:
+
+    from services.chat_service import ChatService
+
+    threading.Thread(
+        target=ChatService.run_agent,
+        args=(process_id, message),
+        kwargs={
+            "new_run": True,
+            "trigger_context": trigger_context,
+        },
         daemon=True,
     ).start()
 
@@ -57,15 +87,45 @@ _saver: Callable[[str, str], None] = _save_message
 _pending_lookup: Callable[[str], dict | None] = _pending
 
 
-def set_runner(runner: Runner | None = None, saver=None, pending=None) -> None:
-    """Tests: replace how the agent is run, the chat message saved and the pause read."""
+"""def set_runner(runner: Runner | None = None, saver=None, pending=None) -> None:
+    #Tests: replace how the agent is run, the chat message saved and the pause read.
     global _runner, _saver, _pending_lookup
     _runner = runner or _run_in_background
     _saver = saver or _save_message
+    _pending_lookup = pending or _pending""" 
+
+def set_runner(
+    runner=None,
+    saver=None,
+    pending=None,
+    *,
+    runner_with_context=None,
+) -> None:
+    """Replace trigger dependencies in tests."""
+
+    global _runner, _saver, _pending_lookup
+
+    if runner_with_context is not None:
+
+        _runner = runner_with_context
+
+    elif runner is not None:
+
+        # Preserve the existing two-argument test interface.
+        _runner = (
+            lambda process_id, message, context:
+            runner(process_id, message)
+        )
+
+    else:
+
+        _runner = _run_in_background
+
+    _saver = saver or _save_message
+
     _pending_lookup = pending or _pending
 
-
-def deliver(process_id: str, message: str, source: str = "mail") -> str:
+"""def deliver(process_id: str, message: str, source: str = "mail") -> str:
     # Exactly one run per process (like the chat and the invoice e-mail).
     if not ActivityService.try_start(process_id, STATUS_TEXT.get(source, "Starte …")):
         return "busy"
@@ -83,3 +143,128 @@ def deliver(process_id: str, message: str, source: str = "mail") -> str:
     _saver(process_id, message)
     _runner(process_id, message)
     return "delivered"
+    """ 
+
+def deliver(
+    process_id: str,
+    message: str,
+    source: str | None = None,
+    *,
+    trigger_context: TriggerContext | None = None,
+    expected_wait_key: str | None = None,
+) -> str:
+    """Deliver new information to an existing agent process."""
+
+    context = trigger_context or build_trigger_context(
+        source or "mail"
+    )
+
+    if source is not None and source != context.source:
+        raise ValueError("Conflicting trigger sources.")
+
+    if not message or not message.strip():
+        raise ValueError("Trigger message must not be empty.")
+
+    if kill_switch.is_stopped():
+
+        return "busy"
+
+    if not ActivityService.try_start(
+        process_id,
+        STATUS_TEXT.get(context.source, "Starte …"),
+    ):
+        return "busy"
+
+    try:
+
+        try:
+
+            payload = _pending_lookup(process_id)
+            if expected_wait_key is not None:
+
+                from services.agent_service import AgentService
+
+                try:
+
+                    current_key = AgentService.current_wait_key(
+                        process_id
+                    )
+
+                except Exception:
+
+                    ActivityService.finish(process_id)
+
+                    return "busy"
+
+                if current_key != expected_wait_key:
+
+                    ActivityService.finish(process_id)
+
+                    return "stale"
+
+                if payload is None:
+
+                    ActivityService.finish(process_id)
+
+                    return "stale"
+
+                if payload.get("type") != "wait":
+
+                    from services.chat_service import ChatService
+
+                    try:
+
+                        ChatService.save_message(
+                            process_id,
+                            "assistant",
+                            "A pending human decision requires attention.",
+                        )
+
+                    finally:
+
+                        ActivityService.finish(
+                            process_id,
+                            AgentService.pending_wait(process_id),
+                        )
+
+                    return "reminded"
+                
+
+        except Exception as exc:
+
+            logger.warning(
+                "Could not determine pending process state: %s",
+                type(exc).__name__,
+            )
+
+            ActivityService.finish(process_id)
+
+            return "busy"
+
+        if (
+            payload is not None
+            and payload.get("type") != "wait"
+        ):
+
+            ActivityService.finish(process_id)
+
+            return "waiting_review"
+
+        _saver(
+            process_id,
+            message,
+        )
+
+        _runner(
+            process_id,
+            message,
+            context,
+        )
+
+        return "delivered"
+
+    except Exception:
+
+        ActivityService.finish(process_id)
+
+        raise

@@ -1,3 +1,4 @@
+
 """
 Prompt rules shared by Planner and Replanner.
 
@@ -5,6 +6,8 @@ Process-specific rules (stages, lookups, defaults) are not here but in
 the process playbook (playbooks/*.yaml). These rules are generic for
 every ERPNext process.
 """
+
+from policy.loader import get_policy_prompt
 
 DATA_RULES = """DATA RULES:
 - Never invent IDs, item codes, document names, prices, quantities or
@@ -48,7 +51,6 @@ CONDITION_RULES = """CONDITIONAL STEPS:
 - depends_on only orders steps. A conditional predecessor may be
   skipped, so later steps must still get their data; for alternative
   paths use "any"."""
-
 
 # Planner and Replanner: say whether the plan follows the process playbook
 # (Agent/models.py Plan.playbook_fit, PlanStep.off_playbook).
@@ -94,3 +96,23 @@ E-MAILS TO SUPPLIERS:
 - "Sende Entwurf 12" / "send the draft": plan mail_send with that id.
 - An answer to an e-mail: set reply_to_mail_id, so the answer of the
   supplier comes back to this process."""
+
+def get_business_rules() -> str:
+    """Return the business policy and decision-making guidance."""
+
+    business_policy = get_policy_prompt()
+
+    return f"""
+{business_policy}
+
+When developing an execution plan:
+
+- Consider the company's long-term business objectives.
+- Prioritize material availability over procurement
+  costs and capital commitment.
+- Consider existing orders before creating new ones.
+- Investigate relevant business information before acting.
+- Respect all governance constraints.
+- Explain relevant trade-offs.
+- Escalate when no compliant solution is available.
+"""

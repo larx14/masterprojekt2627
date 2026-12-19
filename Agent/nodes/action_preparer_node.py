@@ -9,6 +9,7 @@ ERPNext operations.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -17,14 +18,14 @@ from langchain_core.output_parsers import PydanticOutputParser
 from Agent.models import PreparedAction
 from Agent.state import PlanningState
 from config import clock
-from config.llm_connection import get_chat_model, get_deepseek, structured_method
+from config.llm_connection import MODEL, get_chat_model, get_deepseek, structured_method
 
 from Agent.context import format_documents, format_facts
 from Agent.employee_choices import apply_choices, choices_for_step, choices_from_candidates
 from Agent.playbooks import playbook_choices, playbook_defaults, playbook_for_state
 from Governance.config import get_config
 from Governance.risk import initial_samples
-from Governance.sampling import model_spec, plan_models
+from Governance.sampling import model_spec, plan_models, plan_temperatures
 
 
 ACTION_PREPARER_PROMPT = """You are the Action Preparer of an ERPNext AI agent.
@@ -272,36 +273,77 @@ def _revalidated(
     return {**candidate, "valid": not errors, "errors": errors}
 
 
-def _structured(model_name: str, temperature: float, cfg: dict[str, Any]):
+def _structured(model_name: str, temperature: float | None, cfg: dict[str, Any]):
     """Structured-output client for one model of the catalog."""
 
     spec = model_spec(cfg, model_name)
-    if spec.get("provider") == "deepseek" and spec.get("model", "deepseek-chat") == "deepseek-chat" \
-            and not spec.get("api_key_env"):
+    if spec.get("provider") == "deepseek" and spec.get("model", MODEL) == MODEL \
+            and not spec.get("api_key_env") and not spec.get("thinking"):
         llm = get_deepseek(temperature=temperature)      # the default (mocked in tests)
     else:
         llm = get_chat_model(spec, temperature)
     return llm.with_structured_output(PreparedAction, method=structured_method(spec), include_raw=True)
 
 
-def _sample(models: list[str], prompt: str, temperature: float, cfg: dict[str, Any]) -> list:
+def _sample(models: list[str], prompt: str, temperatures: list[float | None] | float | None,
+            cfg: dict[str, Any]) -> list:
     """
-    One response per sample, in the order of models. The samples of one
-    model run as one batch. An error (e.g. missing API key) becomes an
-    invalid sample of that model, the others still count.
+    One response per sample, in the order of models. The samples with the
+    same model and temperature run as one batch; several batches (ensemble,
+    Monte Carlo temperature) run in parallel. An error (e.g. missing API
+    key) becomes an invalid sample of that model, the others still count.
     """
 
-    responses: list[Any] = [None] * len(models)
-    for model in dict.fromkeys(models):
-        positions = [i for i, m in enumerate(models) if m == model]
+    if not isinstance(temperatures, list):
+        temperatures = [temperatures] * len(models)
+
+    groups: dict[tuple[str, float | None], list[int]] = {}
+    for position, (model, temperature) in enumerate(zip(models, temperatures)):
+        groups.setdefault((model, temperature), []).append(position)
+
+    # The clients are created one after the other (same order as before),
+    # only the API calls run in parallel.
+    clients: dict[tuple[str, float | None], Any] = {}
+    for key in groups:
         try:
-            results = _structured(model, temperature, cfg).batch(
-                [prompt] * len(positions), return_exceptions=True)
+            clients[key] = _structured(key[0], key[1], cfg)
         except Exception as exc:
-            results = [exc] * len(positions)
+            clients[key] = exc
+
+    def run(group):
+        key, positions = group
+        client = clients[key]
+        if isinstance(client, Exception):
+            return [client] * len(positions)
+        try:
+            return client.batch([prompt] * len(positions), return_exceptions=True)
+        except Exception as exc:
+            return [exc] * len(positions)
+
+    items = list(groups.items())
+    if len(items) == 1:
+        results_per_group = [run(items[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=len(items)) as pool:
+            results_per_group = list(pool.map(run, items))
+
+    responses: list[Any] = [None] * len(models)
+    for ((_, positions), results) in zip(items, results_per_group):
         for position, result in zip(positions, results):
             responses[position] = result
     return responses
+
+
+def _effective_temperature(model: str, temperature: float | None, cfg: dict[str, Any]) -> float | None:
+    """The temperature the model really got (None: no temperature sent, the provider's
+    default applies, e.g. Claude, or temperature_mode default)."""
+    if temperature is None:
+        return None
+    try:
+        supports = model_spec(cfg, model).get("supports_temperature", True)
+    except ValueError:
+        supports = True
+    return temperature if supports else None
 
 
 def action_preparer(state: PlanningState) -> dict[str, Any]:
@@ -399,9 +441,12 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
     ):
         return fail("Invalid candidate sampling request.")
 
-    temperature = (
-        sampling["temperature"] if n > 1 else 0
-    )
+    # Which model prepares which sample: the same model ("single") or
+    # several models in turn ("ensemble"); and which temperature: the same
+    # for all ("fixed") or one per sample ("monte_carlo"), see
+    # Governance/sampling.py and config.yaml sampling.
+    models = plan_models(cfg, start=len(existing), n=n)
+    temperatures = plan_temperatures(cfg, start=len(existing), n=n)
 
     parser = PydanticOutputParser(
         pydantic_object=PreparedAction
@@ -433,14 +478,11 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         schema=parser.get_format_instructions(),
     )
 
-    # Which model prepares which sample: the same model ("single") or
-    # several models in turn ("ensemble"), see Governance/sampling.py.
-    models = plan_models(cfg, start=len(existing), n=n)
-    responses = _sample(models, prompt, temperature, cfg)
+    responses = _sample(models, prompt, temperatures, cfg)
 
     new_candidates = []
 
-    for model, response in zip(models, responses):
+    for model, temperature, response in zip(models, temperatures, responses):
         if isinstance(response, dict):
             candidate = to_candidate(
                 response,
@@ -453,7 +495,11 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
                 f"{type(response).__name__}: {response}",
             )
 
-        new_candidates.append({**candidate, "model": model})
+        new_candidates.append({
+            **candidate,
+            "model": model,
+            "temperature": _effective_temperature(model, temperature, cfg),
+        })
 
     # The employee's choice is binding: a sample that still reports the
     # chosen field as missing gets the chosen value (Agent/employee_choices.py).
@@ -476,6 +522,7 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
                 n=len(new_candidates),
                 total_candidates=len(existing) + len(new_candidates),
                 models=models,
+                temperatures=temperatures,
                 # Why samples failed, per model (e.g. missing API key,
                 # unknown model name): shown in the technical log
                 errors_by_model={

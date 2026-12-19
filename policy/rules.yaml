@@ -1,0 +1,92 @@
+version: "1.0"
+company: "Bäcker Peter"
+
+mission: >    # Overall Business Goal
+  Maintain reliable material availability while minimizing
+  procurement costs and capital commitment, and preserving
+  the company's liquidity at all times.
+
+goal_priorities:
+  - supply_availability
+  - procurement_costs
+  - capital_commitment
+
+decision_guidance:
+  - Respect all hard constraints.
+  - Investigate the current situation before planning actions.
+  - Consider existing purchase orders and active mitigations.
+  - Evaluate alternative courses of action when necessary.
+  - Do not invent missing business data.
+  - Escalate if no compliant solution is available.
+  - Take no action if no intervention is necessary.
+  - Never modify human-defined business policies.
+
+supply:
+  guidance:
+    - Maintain sufficient stock to cover expected demand.
+    - Consider seasonal demand and public holidays.
+    - Avoid unnecessary stock and material waste.
+    - Consider the shelf life of an item, so ordered stock is used before it expires.
+
+  forecast:
+    update_interval_days: 7
+
+  max_stock_coverage_days:
+    RM-001: 30
+    RM-002: 30
+    RM-004: 7
+
+finance:
+  currency: EUR
+  monthly_procurement_budget: 15000
+  budget_warning_ratio: 0.80
+  minimum_liquidity_ratio: 0.2
+  revenue_reference_months: 3
+  purchase_order_approval_threshold: 5000
+  payment_approval_required: false
+
+logistics:
+  outbound:
+    vehicles: 1
+    trips_per_vehicle_per_day: 1
+    maximum_daily_delivery_weight_kg: 800
+
+  procurement:
+    enforce_packaging_units: true    # order in whole packages (Item purchase_uom, e.g. Bag = 25 Kg)
+
+  guidance:
+    - Ensure that outgoing customer deliveries do not
+      exceed the daily vehicle capacity.
+    - Consider existing customer deliveries before
+      committing to new delivery dates.
+    - Split customer deliveries across multiple days
+      if necessary and permitted.
+    - Obtain approval before changing confirmed
+      customer delivery dates.
+    - Consolidate outgoing deliveries where economically
+      reasonable.
+
+suppliers:
+  new_supplier_approval_required: true
+  enforce_minimum_order_value: true    # Supplier.minimum_order_value, below it a human decides
+  approved_substitute_items_only: true
+  allow_bank_details_changes: false
+
+  approved_substitute_items: 
+    RM-001: 
+      - RM-016
+
+  guidance:
+    - Prefer reliable suppliers with suitable delivery times.
+    - Use historical lead times when no fixed lead time exists.
+    - Consider procurement costs and delivery reliability.
+    - Order purchase quantities in whole packages of the item (packaging size in stock units).
+    - Reach the supplier's minimum order value with one purchase order, e.g. by combining items of the same supplier; below it a human decides.
+
+safety:
+  maximum_write_actions_per_hour: 20
+  maximum_attempts_per_step: 3
+
+  allow_document_deletion: false
+  decision_logging_required: true
+  kill_switch_enabled: true

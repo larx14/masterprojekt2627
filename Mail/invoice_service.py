@@ -25,6 +25,7 @@ from Mail.mailbox import IncomingMail
 from config.load_variables import INVOICE_ALLOWED_SENDERS
 from services import process_documents
 from services.activity_service import ActivityService
+from autonomy import kill_switch
 
 
 EVENT = "invoice_received"
@@ -142,7 +143,10 @@ def submit_invoice(invoice: dict[str, Any], message_id: str, sender: str,
 
 def _deliver(row: dict[str, Any]) -> str:
     """Hands a matched invoice to its waiting process (if it is not busy)."""
+    if kill_switch.is_stopped():
 
+        return "matched"
+    
     process_id = row["process_id"]
     inbox = invoice_inbox.get_backend()
 

@@ -13,11 +13,20 @@ Live tests against the real systems are in Tests/manual (run by hand).
 
 import os
 
+
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
 import pytest
+
+from autonomy import kill_switch
 
 # The test suite does not depend on the switch in Governance/config.yaml
 # (Tests/test_sampling_modes.py tests "ensemble" explicitly).
 os.environ["SAMPLING_MODE"] = "single"
+# Same for the temperature switch (Tests/test_temperature_modes.py tests
+# "monte_carlo" explicitly).
+os.environ["TEMPERATURE_MODE"] = "fixed"
 # The graph tests mock Planner & Co.; the Investigator (an extra LLM loop)
 # is tested on its own (Tests/test_investigator.py).
 os.environ["INVESTIGATOR"] = "off"
@@ -88,3 +97,28 @@ def _agent_data_in_memory():
     portal_service.set_backend(old[3])
     portal_service.set_report_backend(old_reports)
     warehouse_service.set_backend(old_warehouse)
+
+@pytest.fixture(autouse=True)
+def mock_agent_control(
+    monkeypatch,
+    request,
+):
+
+    if request.node.path.name.endswith("_live.py"):
+        return
+
+    database = Mock()
+
+    database.execute.return_value = [
+        (
+            False,
+            "Unit test",
+            datetime.now(timezone.utc),
+        )
+    ]
+
+    monkeypatch.setattr(
+        kill_switch,
+        "db",
+        database,
+    )

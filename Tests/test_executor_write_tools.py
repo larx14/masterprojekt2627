@@ -78,20 +78,27 @@ def test_executor_creates_draft_via_registered_tool(monkeypatch, doctype):
         }
 
     monkeypatch.setattr(erpnext_client, "create_doc", fake_create_doc, raising=False)
+    monkeypatch.setattr(erpnext_client, "get_list",
+                        lambda doctype, filters, fields, limit=0: [{"name": "RM-013", "stock_uom": "Kg"}],
+                        raising=False)
     data = {"items": [{"item_code": "RM-013", "qty": 1}]}
     state = make_state("erp_create", {"doctype": doctype, "data": data})
 
     result = run_executor(state)
 
     assert result["status"] == "execution_succeeded"
-    assert calls == [(doctype, data)]
+    expected = deepcopy(data)
+    if doctype in ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"):
+        # buying rows without unit are booked in the stock unit (erp_create.complete_stock_units)
+        expected["items"][0].update({"uom": "Kg", "conversion_factor": 1})
+    assert calls == [(doctype, expected)]
     record = result["step_results"]["step1"]
     assert record["status"] == "completed"
     assert record["result"]["created"] is True
     assert record["result"]["doctype"] == doctype
     assert record["result"]["name"] == "DRAFT-0001"
     assert record["result"]["docstatus"] == 0
-    assert record["result"]["data"]["items"] == data["items"]
+    assert record["result"]["data"]["items"] == expected["items"]
     assert result["prepared_action"] == {}
 
 

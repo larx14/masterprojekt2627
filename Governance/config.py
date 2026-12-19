@@ -43,4 +43,12 @@ def get_config(path: str | Path | None = None) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"payment.from_risks contains invalid risk levels: {unknown}")
 
+    if not isinstance(
+        cfg.get("business_policy_enabled", False),
+        bool,
+        ):
+        raise ValueError(
+            "business_policy_enabled must be a boolean."
+        )
+
     return cfg
