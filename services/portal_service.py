@@ -39,6 +39,7 @@ from Agent.tools import erpnext_client as client
 from Mail import invoice_inbox, invoice_service
 from Mail.invoice_parser import InvoiceFormatError, parse_invoice_pdf
 from services import process_documents, process_trigger
+from services.trigger_context import TriggerContext, build_trigger_context
 from services.cache import clear_all, pmap, ttl_cache
 
 
@@ -174,21 +175,52 @@ def _names(doctype: str, filters: list | None = None) -> list[str]:
     return sorted(r["name"] for r in rows)
 
 
-def _deliver(process_id: str, message: str) -> str:
+# ------------------------------------------------------------ trigger context
+#
+# docs/autonomy_integration.md: every portal event reaches the agent with a
+# trigger context (source "web", channel, event type, stable event id, actor).
+# The values are set here on the server, never taken from the browser.
+# A message that waits (pending) keeps its event, so a later delivery carries
+# the same event_id.
+
+def _customer_context(order: dict[str, Any], event: dict[str, Any]) -> TriggerContext:
+    return build_trigger_context(
+        "web", event_type=event.get("event_type") or "customer_portal_message",
+        event_id=event.get("event_id"), channel="customer_portal",
+        actor_role="customer", actor_id=order.get("customer"))
+
+
+def _report_context(report: dict[str, Any]) -> TriggerContext:
+    return build_trigger_context(
+        "web", event_type=REPORT_EVENT_TYPES.get(report.get("kind"), "supplier_report"),
+        event_id=f"portal-report:{report['id']}", channel="supplier_portal",
+        actor_role="supplier", actor_id=report.get("supplier"))
+
+
+def _deliver(process_id: str, message: str, context: TriggerContext) -> str:
     try:
-        return process_trigger.deliver(process_id, message, source="portal")
+        return process_trigger.deliver(process_id, message, trigger_context=context)
     except Exception as exc:                     # the portal must answer anyway
         print(f"portal: deliver failed: {type(exc).__name__}: {exc}")
         return "busy"
 
 
-def _send(order: dict[str, Any], message: str) -> str:
+def _pending_entry(entry: Any) -> tuple[str, dict[str, Any]]:
+    """Waiting message -> (text, event). Older rows hold only the text."""
+    if isinstance(entry, dict):
+        return entry.get("message") or "", entry
+    return str(entry), {}
+
+
+def _send(order: dict[str, Any], message: str, event_type: str, event_id: str) -> str:
     """Deliver now, or keep it for later if older messages wait or the process is busy."""
     clear_all()                                  # lists show the own action at once
+    event = {"event_type": event_type, "event_id": event_id}
     pending = list(order.get("pending") or [])
-    outcome = _deliver(order["process_id"], message) if not pending else "busy"
+    outcome = (_deliver(order["process_id"], message, _customer_context(order, event))
+               if not pending else "busy")
     if outcome != "delivered":
-        pending.append(message)
+        pending.append({"message": message, **event})
         _backend.update(order["id"], pending=pending)
     return outcome
 
@@ -198,12 +230,19 @@ def deliver_pending() -> int:
     delivered = 0
     for order in _backend.with_pending():
         pending = list(order["pending"])
+        if not pending:
+            continue
         # one message per round and process: the agent runs on it first
-        if pending and _deliver(order["process_id"], pending[0]) == "delivered":
+        message, event = _pending_entry(pending[0])
+        if _deliver(order["process_id"], message, _customer_context(order, event)) == "delivered":
             pending.pop(0)
             delivered += 1
             _backend.update(order["id"], pending=pending)
     return delivered
+
+
+def _stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
 
 
 # ============================================================ supplier view
@@ -405,14 +444,15 @@ def place_order(customer: str, items: Any, delivery_date: Any, note: Any = "") -
         f"Portal-Bestellung: {customer}"[:80],
         f"Von Kunde {customer} über das Bestellportal: " + ", ".join(
             f"{_qty(i['qty'])} {i['item_name']}" for i in lines) + f", Lieferung {day}",
-        PORTAL_PROCESS_LEVEL)
+        PORTAL_PROCESS_LEVEL, origin="web")
     order_id = _backend.add(customer, process_id, lines, day, note_text)
 
     message = (f"🛒 Neue Bestellung über das Bestellportal (Portal-Bestellung #{order_id}) "
                f"von Kunde {customer}:\n{_lines(lines)}\nLiefertermin: {day}\n"
                f"Summe laut Portal: {total:.2f} €{_note(note_text)}\n"
                f"Lege dafür einen Kundenauftrag an.")
-    outcome = _send(_backend.get(order_id), message)
+    outcome = _send(_backend.get(order_id), message, "customer_order_received",
+                    f"portal-order:{order_id}:received")
     return {"order": order_view(_backend.get(order_id)), "delivery": outcome,
             "message": DELIVERY_TEXT.get(outcome, outcome)}
 
@@ -456,7 +496,8 @@ def change_order(order_id: Any, items: Any, delivery_date: Any, note: Any = "",
                f"über das Bestellportal:\n" + "\n".join(changes)
                + f"\nNeuer Stand:\n{_lines(lines)}\nLiefertermin: {day}{_note(note_text)}\n"
                "Passe den Kundenauftrag dieses Prozesses daran an.")
-    outcome = _send(_backend.get(order["id"]), message)
+    outcome = _send(_backend.get(order["id"]), message, "customer_order_changed",
+                    f"portal-order:{order['id']}:changed:{_stamp()}")
     return {"order": order_view(_backend.get(order["id"])), "delivery": outcome,
             "message": DELIVERY_TEXT.get(outcome, outcome)}
 
@@ -467,7 +508,8 @@ def cancel_order(order_id: Any, customer: str | None = None) -> dict[str, Any]:
     message = (f"❌ Kunde {order['customer']} storniert die Portal-Bestellung #{order['id']} "
                f"über das Bestellportal. Storniere den Kundenauftrag dieses Prozesses "
                f"(ein Entwurf wird gelöscht).")
-    outcome = _send(_backend.get(order["id"]), message)
+    outcome = _send(_backend.get(order["id"]), message, "customer_order_cancelled",
+                    f"portal-order:{order['id']}:cancelled")
     return {"order": order_view(_backend.get(order["id"])), "delivery": outcome,
             "message": DELIVERY_TEXT.get(outcome, outcome)}
 
@@ -530,7 +572,8 @@ def pay_invoice(order_id: Any, amount: Any, customer: str | None = None) -> dict
                f"für die Rechnung {invoice['name']} überwiesen ({kind}, offen waren "
                f"{invoice['outstanding_amount']:.2f} €). Zahlungsreferenz: {reference}.\n"
                "Buche den Zahlungseingang.")
-    outcome = _send(_backend.get(order["id"]), message)
+    outcome = _send(_backend.get(order["id"]), message, "customer_payment_sent",
+                    f"portal-payment:{reference}")
     return {"order": order_view(_backend.get(order["id"])), "delivery": outcome,
             "message": DELIVERY_TEXT.get(outcome, outcome), "reference": reference}
 
@@ -588,6 +631,8 @@ def customer_orders(customer: str) -> list[dict[str, Any]]:
 # Table public.portal_reports (sql/010); waiting messages: deliver_pending.
 
 REPORT_KINDS = {"partial": "Teillieferung", "delay": "Lieferverzug", "other": "Problem"}
+REPORT_EVENT_TYPES = {"partial": "supplier_partial_delivery", "delay": "supplier_delivery_delay",
+                      "other": "supplier_problem"}
 REPORT_COLUMNS = ("id", "process_id", "purchase_order", "supplier", "kind", "payload", "message",
                   "status", "created_at")
 
@@ -725,7 +770,8 @@ def supplier_report(purchase_order: str, kind: str, items: Any = None, new_date:
     report_id = _reports.add(process_id, purchase_order, doc.get("supplier"), kind, payload, message, "pending")
     clear_all()
     waiting = [r for r in _reports.pending() if r["process_id"] == process_id and r["id"] != report_id]
-    outcome = "busy" if waiting else _deliver(process_id, message)
+    context = _report_context({"id": report_id, "kind": kind, "supplier": doc.get("supplier")})
+    outcome = "busy" if waiting else _deliver(process_id, message, context)
     if outcome == "delivered":
         _reports.set_status(report_id, "delivered")
     return {"report_id": report_id, "delivery": outcome, "message": DELIVERY_TEXT.get(outcome, outcome),
@@ -739,7 +785,7 @@ def deliver_pending_reports() -> int:
         if report["process_id"] in seen:
             continue
         seen.add(report["process_id"])
-        if _deliver(report["process_id"], report["message"]) == "delivered":
+        if _deliver(report["process_id"], report["message"], _report_context(report)) == "delivered":
             _reports.set_status(report["id"], "delivered")
             delivered += 1
     return delivered

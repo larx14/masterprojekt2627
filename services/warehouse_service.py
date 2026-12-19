@@ -21,6 +21,7 @@ from typing import Any
 
 from Agent.tools import erpnext_client as client
 from services import process_documents, process_trigger
+from services.trigger_context import TriggerContext, build_trigger_context
 from services.cache import clear_all, pmap, ttl_cache
 
 DIRECTIONS = {
@@ -209,8 +210,21 @@ def _announcement(direction: str, document: str, items: list[dict[str, Any]]) ->
     return f"📤 Das Lager hat den Warenausgang zu {document} freigegeben: {what}. Ich buche den Lieferschein jetzt."
 
 
+def _context(event_id: Any, direction: str | None, document: str | None) -> TriggerContext:
+    """docs/autonomy_integration.md: trigger context of a warehouse report, set
+    on the server. The id of the stored report keeps it stable when it is
+    delivered later. The warehouse page has no login yet: actor_id is empty."""
+    event_type = DIRECTIONS[direction]["event"] if direction in DIRECTIONS else "warehouse_report"
+    return build_trigger_context(
+        "web", event_type=event_type,
+        event_id=f"warehouse-event:{event_id}:{document or '-'}"[:200],
+        channel="warehouse_portal", actor_role="warehouse_employee")
+
+
 def _deliver(process_id: str, message: str, direction: str | None = None,
-             document: str | None = None, items: list | None = None) -> str:
+             document: str | None = None, items: list | None = None,
+             context: TriggerContext | None = None) -> str:
+    context = context or _context("-", direction, document)
     try:
         if direction:
             from services.activity_service import ActivityService
@@ -224,11 +238,12 @@ def _deliver(process_id: str, message: str, direction: str | None = None,
                 waiting = False
             if waiting:
                 _runner(process_id, event, {"text": message, "source": "warehouse",
-                                            "event_data": {"document": document, "items": items}},
+                                            "event_data": {"document": document, "items": items},
+                                            "trigger_context": context.model_dump(mode="json")},
                         _announcement(direction, document, items or []))
                 return "delivered"
             ActivityService.finish(process_id)
-        return process_trigger.deliver(process_id, message, source="warehouse")
+        return process_trigger.deliver(process_id, message, trigger_context=context)
     except Exception as exc:
         print(f"warehouse: deliver failed: {type(exc).__name__}: {exc}")
         return "busy"
@@ -284,7 +299,8 @@ def report(direction: str, document: str, items: Any, note: Any = "") -> dict[st
     waiting = [e for e in _backend.pending() if e["process_id"] == process_id]
     event_id = _backend.add(process_id, direction, document, booked, note_text, message, "pending")
     clear_all()                                  # the lists show the report at once
-    outcome = "busy" if waiting else _deliver(process_id, message, direction, document, booked)
+    outcome = "busy" if waiting else _deliver(process_id, message, direction, document, booked,
+                                              _context(event_id, direction, document))
     if outcome == "delivered":
         _backend.set_status(event_id, "delivered")
     texts = {"delivered": "An den Agenten übergeben – er bucht es jetzt.",
@@ -302,7 +318,8 @@ def deliver_pending() -> int:
             continue
         seen.add(event["process_id"])
         if _deliver(event["process_id"], event["message"], event.get("direction"), event.get("document"),
-                    event.get("items")) == "delivered":
+                    event.get("items"),
+                    _context(event["id"], event.get("direction"), event.get("document"))) == "delivered":
             _backend.set_status(event["id"], "delivered")
             delivered += 1
     return delivered

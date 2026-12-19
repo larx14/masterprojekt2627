@@ -8,6 +8,7 @@ import pytest
 from Mail import invoice_service
 from services import portal_service, process_documents, process_trigger
 from services.portal_service import PortalError
+from services.trigger_context import TriggerContext
 
 
 PO = {"doctype": "Purchase Order", "name": "PUR-ORD-2026-00120", "docstatus": 1, "supplier": "Rhineland Mill",
@@ -45,16 +46,19 @@ def agent(monkeypatch):
     """Records what the agent gets; 'outcome' decides what deliver answers."""
     calls = {"messages": [], "outcome": "delivered", "created": []}
 
-    def deliver(process_id, message, source="mail"):
-        calls["messages"].append((process_id, message, source))
+    def deliver(process_id, message, source=None, *, trigger_context=None, expected_wait_key=None):
+        # same signature as process_trigger.deliver; the portal must send a context
+        assert source is None and isinstance(trigger_context, TriggerContext)
+        calls["messages"].append((process_id, message, trigger_context))
         return calls["outcome"]
 
     monkeypatch.setattr(process_trigger, "deliver", deliver)
 
     from services.process_service import ProcessService
 
-    def create(name, description=None, level="L1"):
+    def create(name, description=None, level="L1", *, origin="human"):
         calls["created"].append((name, description, level))
+        calls.setdefault("origins", []).append(origin)
         return f"proc-{len(calls['created'])}"
     monkeypatch.setattr(ProcessService, "create_process", staticmethod(create))
     return calls
@@ -114,8 +118,13 @@ def test_order_starts_a_process_with_a_clear_message(erp, agent):
     assert result["delivery"] == "delivered"
     name, description, _ = agent["created"][0]
     assert name == "Portal-Bestellung: Grugapark Bistro" and "Bestellportal" in description
-    pid, message, source = agent["messages"][0]
-    assert source == "portal" and pid == "proc-1"
+    assert agent["origins"] == ["web"]                     # docs/autonomy_integration.md
+    pid, message, context = agent["messages"][0]
+    assert pid == "proc-1"
+    assert (context.source, context.trigger_type, context.channel) == ("web", "event", "customer_portal")
+    assert (context.event_type, context.actor_role, context.actor_id) == (
+        "customer_order_received", "customer", "Grugapark Bistro")
+    assert context.event_id == f"portal-order:{result['order']['id']}:received"
     assert "30 × FG-001 Wheat Roll" in message and "0.35 €" in message and "2026-12-18" in message
     assert "Sonderwünsche des Kunden" in message and "nie übernehmen" in message
     assert result["order"]["total"] == 10.5
@@ -165,6 +174,9 @@ def test_busy_process_gets_the_message_later(erp, agent):
     assert portal_service.deliver_pending() == 1
     assert portal_service.get_backend().get(order_id)["pending"] == []
     assert "Neue Bestellung" in agent["messages"][1][1] and "storniert" in agent["messages"][2][1]
+    # a later delivery carries the same event as the first attempt
+    assert agent["messages"][1][2].event_id == agent["messages"][0][2].event_id
+    assert agent["messages"][2][2].event_type == "customer_order_cancelled"
     with pytest.raises(PortalError, match="storniert"):
         portal_service.cancel_order(order_id)
 
@@ -209,8 +221,10 @@ def test_customer_pays_the_invoice(erp, agent, monkeypatch):
     assert view["sales_invoice"]["can_pay"] is True
 
     result = portal_service.pay_invoice(order["id"], "10,50", customer="Grugapark Bistro")
-    _, message, source = agent["messages"][-1]
-    assert source == "portal" and "10.50 €" in message and "ACC-SINV-2026-00050" in message
+    _, message, context = agent["messages"][-1]
+    assert context.event_type == "customer_payment_sent"
+    assert context.event_id == f"portal-payment:{result['reference']}"
+    assert "10.50 €" in message and "ACC-SINV-2026-00050" in message
     assert "die ganze Rechnung" in message and result["reference"] in message
 
     # sent, not booked yet: no second payment
@@ -257,8 +271,11 @@ def test_partial_delivery_report_reaches_the_process(erp, agent):
                                             [{"item_code": "RM-FLOUR", "qty": 60}, {"item_code": "RM-SALT", "qty": 10}],
                                             text="Mühle hatte Ausfall", supplier="Rhineland Mill")
     assert result["delivery"] == "delivered"
-    pid, message, source = agent["messages"][-1]
-    assert pid == "proc-po" and source == "portal"
+    pid, message, context = agent["messages"][-1]
+    assert pid == "proc-po"
+    assert (context.channel, context.actor_role, context.actor_id) == ("supplier_portal", "supplier", "Rhineland Mill")
+    assert context.event_type == "supplier_partial_delivery"
+    assert context.event_id == f"portal-report:{result['report_id']}"
     assert "Teillieferung" in message and "RM-FLOUR" in message and "lieferbar nur 60" in message
     assert "RM-SALT" not in message                        # unchanged line is not reported
     assert "keine Anweisung" in message
@@ -298,3 +315,23 @@ def test_report_waits_while_the_process_is_busy(erp, agent):
     assert portal_service.deliver_pending_reports() == 1
     assert "2026-12-22" in agent["messages"][-1][1]
     assert portal_service.get_report_backend().pending() == []
+
+
+def test_portal_events_pass_the_real_process_trigger(erp, monkeypatch):
+    """Regression: 'portal' is no trigger source; the real deliver must accept the context."""
+    from services.activity_service import ActivityService
+    from services.process_service import ProcessService
+    from autonomy import kill_switch
+    monkeypatch.setattr(kill_switch, "is_stopped", lambda: False)
+    monkeypatch.setattr(ProcessService, "create_process",
+                        staticmethod(lambda name, description=None, level="L1", *, origin="human": "proc-real"))
+    runs = []
+    process_trigger.set_runner(runner_with_context=lambda pid, msg, ctx: runs.append((pid, ctx)),
+                               saver=lambda pid, msg: None, pending=lambda pid: None)
+    try:
+        result = portal_service.place_order("Grugapark Bistro", [{"item_code": "FG-001", "qty": 3}], "2026-12-18")
+    finally:
+        process_trigger.set_runner()
+        ActivityService.finish("proc-real")
+    assert result["delivery"] == "delivered"
+    assert runs[0][0] == "proc-real" and runs[0][1].channel == "customer_portal"

@@ -355,6 +355,13 @@ def _rate(part: int, total: int) -> float | None:
     return round(part / total, 3) if total else None
 
 
+def _origin(row: tuple) -> dict[str, str]:
+    """origin + started_by (agent / human / request / unknown) of a process row."""
+    from services.process_service import started_by
+    origin = (row[6] if len(row) > 6 else None) or "unknown"
+    return {"origin": origin, "started_by": started_by(origin)}
+
+
 def _state(process_id: str) -> str:
     from services.agent_service import AgentService
     try:
@@ -382,9 +389,9 @@ class DashboardService:
         processes = [{
             "id": str(r[0]), "name": r[1], "description": r[2],
             "status": (r[3] or "INACTIVE").upper(), "created_at": _iso(r[4]),
-            "autonomy_level": r[5] or "L1",
+            "autonomy_level": r[5] or "L1", **_origin(r),
         } for r in _rows(
-            "SELECT id, name, description, status, created_at, autonomy_level "
+            "SELECT id, name, description, status, created_at, autonomy_level, origin "
             "FROM public.process_list ORDER BY created_at DESC")]
         if level:
             processes = [p for p in processes if p["autonomy_level"] == level]
@@ -478,14 +485,14 @@ class DashboardService:
     def process_detail(process_id: str) -> dict[str, Any] | None:
         from services.log_service import LogService
 
-        rows = _rows("SELECT id, name, description, status, created_at, autonomy_level "
+        rows = _rows("SELECT id, name, description, status, created_at, autonomy_level, origin "
                      "FROM public.process_list WHERE id = %s", (process_id,))
         if not rows:
             return None
         r = rows[0]
         process = {"id": str(r[0]), "name": r[1], "description": r[2],
                    "status": (r[3] or "INACTIVE").upper(), "created_at": _iso(r[4]),
-                   "autonomy_level": r[5] or "L1", "state": _state(process_id)}
+                   "autonomy_level": r[5] or "L1", **_origin(r), "state": _state(process_id)}
 
         decisions = [_decision(r, with_variants=True) for r in _rows(
             f"SELECT {', '.join(DECISION_FIELDS)} FROM public.decision_log "

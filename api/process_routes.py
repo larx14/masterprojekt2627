@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from services.log_service import LogService
-from services.process_service import ProcessService, VALID_STATUSES
+from services.process_service import ProcessService, VALID_STATUSES, started_by
 
 
 router = APIRouter(prefix="/processes", tags=["Processes"])
@@ -23,6 +23,7 @@ class StatusUpdate(BaseModel):
 
 def row_to_dict(row):
     """Wandelt eine DB-Zeile in ein JSON-fähiges Dict um."""
+    origin = (row[6] if len(row) > 6 else None) or "unknown"
     return {
         "id": str(row[0]),
         "name": row[1],
@@ -30,6 +31,9 @@ def row_to_dict(row):
         "status": (row[3] or "INACTIVE").upper(),
         "created_at": iso_utc(row[4]),
         "autonomy_level": row[5] or "L1",
+        # who started it: agent (goal / follow-up), human, request (portal / mail)
+        "origin": origin,
+        "started_by": started_by(origin),
     }
 
 
@@ -113,7 +117,9 @@ def create_process(data: ProcessCreate):
             "name": name,
             "description": description,
             "status": "ACTIVE",
-            "autonomy_level": data.autonomy_level
+            "autonomy_level": data.autonomy_level,
+            "origin": "human",
+            "started_by": "human",
         }
 
     except ValueError as e:

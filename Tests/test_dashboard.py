@@ -45,8 +45,8 @@ class FakeDb:
         if "FROM public.process_list WHERE id" in q:
             return [(P1, "Mehl", "Bäckerei", "ACTIVE", NOW, "L2")] if params[0] == P1 else []
         if "FROM public.process_list" in q:
-            return [(P1, "Mehl", "Bäckerei", "ACTIVE", NOW, "L2"),
-                    (P2, "Zucker", None, "INACTIVE", NOW - timedelta(days=2), "L3")]
+            return [(P1, "Mehl", "Bäckerei", "ACTIVE", NOW, "L2", "goal"),
+                    (P2, "Zucker", None, "INACTIVE", NOW - timedelta(days=2), "L3", None)]
         if "FROM public.decision_log WHERE process_id" in q:
             return [_decision(P1, "s1", "auto", 1.0, True),
                     _decision(P1, "s2", "escalate", 0.5, False, distribution=DISTRIBUTION)]
@@ -216,3 +216,12 @@ def test_process_detail_shows_the_mails():
     mails = DashboardService.process_detail(P1)["mails"]
     assert [(m["direction"], m["status"]) for m in mails] == [("in", "delivered"), ("out", "draft")]
     assert mails[1]["recipient"] == "info@mill.de" and mails[1]["body"] == "Bitte klären."
+
+
+def test_overview_shows_who_started_the_process():
+    """Autonomous (goal) vs. human; old rows without origin are 'unknown'."""
+    procs = {p["id"]: p for p in DashboardService.overview()["processes"]}
+    assert (procs[P1]["origin"], procs[P1]["started_by"]) == ("goal", "agent")
+    assert (procs[P2]["origin"], procs[P2]["started_by"]) == ("unknown", "unknown")
+    detail = DashboardService.process_detail(P1)
+    assert detail["process"]["started_by"] == "unknown"            # 6-column row of the fake

@@ -79,6 +79,29 @@
     L3: "Selbstständig"
   };
 
+  // Wer hat den Prozess gestartet? (Backend: started_by / origin,
+  // docs/autonomy_integration.md) – der Agent selbst oder ein Mensch.
+  const STARTED_BY = {
+    agent:   { emoji: "🤖", label: "Autonom",     title: "Vom Agenten selbst gestartet" },
+    human:   { emoji: "👤", label: "Mitarbeiter", title: "Von einem Mitarbeiter angelegt" },
+    request: { emoji: "📨", label: "Anfrage",     title: "Durch eine Anfrage von außen gestartet" },
+    unknown: { emoji: "·",  label: "Unbekannt",   title: "Älterer Prozess, Herkunft nicht gespeichert" }
+  };
+  const ORIGIN_DETAIL = {
+    goal: "Zielabweichung (Forecast / Soll-Ist-Abgleich)",
+    followup: "Wiedervorlage des Agenten",
+    human: "Prozessseite / Chat",
+    web: "Bestellportal",
+    mail: "E-Mail",
+    external: "Externes Ereignis"
+  };
+
+  function startedInfo(process) {
+    const info = STARTED_BY[process.started_by] || STARTED_BY.unknown;
+    const detail = ORIGIN_DETAIL[process.origin];
+    return { ...info, title: detail ? `${info.title}: ${detail}` : info.title };
+  }
+
   // =====================================================
   // ICONS (Lucide, ISC-Lizenz) + AVATAR
   // =====================================================
@@ -161,6 +184,7 @@
   let renderedSignature = "";
   let currentRawMessages = [];
   let searchQuery = "";
+  let originFilter = "";          // "" | "agent" | "human" | "request"
 
   const unread = {};               // processId -> Anzahl neuer Agent-Nachrichten
   const procStates = {};           // processId -> "running" | "waiting_email" | "waiting_user" | "idle"
@@ -638,6 +662,8 @@
         description: process.description,
         status: normalizeStatus(process.status),
         autonomy_level: process.autonomy_level || "L1",
+        origin: process.origin || "unknown",
+        started_by: process.started_by || "unknown",
         created_at: process.created_at
       }));
 
@@ -656,6 +682,7 @@
 
         processIdChip.hidden = true;
         autonomyChip.hidden = true;
+        originChip().hidden = true;
         statusButton.textContent = "Kein Status";
         statusButton.className = "status-pill";
         statusButton.disabled = true;
@@ -684,15 +711,55 @@
   // PROZESSE DARSTELLEN
   // =====================================================
 
+  // Filter "Wer hat gestartet" unter der Suche (vom Skript erzeugt, die
+  // HTML-Vorlage muss dafür nicht geändert werden)
+  function renderOriginFilter() {
+    let bar = root.querySelector("#originFilter");
+    if (!bar) {
+      bar = el("div", "origin-filter");
+      bar.id = "originFilter";
+      searchInput.closest("label").after(bar);
+    }
+    bar.innerHTML = "";
+    const counts = {};
+    processes.forEach(p => (counts[p.started_by] = (counts[p.started_by] || 0) + 1));
+    [["", "Alle", processes.length], ["agent", "🤖 Autonom"], ["human", "👤 Mitarbeiter"], ["request", "📨 Anfrage"]]
+      .forEach(([key, label, total]) => {
+        const n = total ?? counts[key] ?? 0;
+        if (key && !n && originFilter !== key) return;   // keine leeren Filter
+        const b = button("origin-chip" + (originFilter === key ? " is-active" : ""));
+        b.append(label, el("span", "origin-count", String(n)));
+        b.title = key ? STARTED_BY[key].title : "Alle Prozesse";
+        b.addEventListener("click", () => {
+          originFilter = originFilter === key ? "" : key;
+          renderProcesses();
+        });
+        bar.appendChild(b);
+      });
+  }
+
+  function originChip() {
+    let chip = root.querySelector("#originChip");
+    if (!chip) {
+      chip = el("span", "chip chip-origin");
+      chip.id = "originChip";
+      chip.hidden = true;
+      autonomyChip.after(chip);
+    }
+    return chip;
+  }
+
   function renderProcesses() {
 
     const q = searchQuery.trim().toLowerCase();
 
     const matches = p =>
-      !q ||
-      [p.name, p.description, formatProcessId(p.id)].some(v =>
+      (!originFilter || p.started_by === originFilter) &&
+      (!q ||
+      [p.name, p.description, formatProcessId(p.id), startedInfo(p).label].some(v =>
         (v || "").toLowerCase().includes(q)
-      );
+      ));
+    renderOriginFilter();
 
     const visible = processes.filter(matches);
     const activeProcesses = visible.filter(p => p.status === "ACTIVE");
@@ -724,16 +791,21 @@
       (process.id === activeProcessId ? " selected" : "") +
       (isInactive ? " is-inactive" : "")
     );
-    item.title = `${process.name} (${process.status} · ${process.autonomy_level})`;
+    item.title = `${process.name} (${process.status} · ${process.autonomy_level} · ${startedInfo(process).title})`;
 
     const iconBox = el("span", `p-icon c-${visual.color}`);
     iconBox.innerHTML = icon(visual.icon);
 
     const body = el("span", "p-body");
-    body.append(
-      el("span", "p-name", process.name),
-      el("span", "p-sub", [process.description, formatProcessId(process.id)].filter(Boolean).join(" · "))
-    );
+    const sub = el("span", "p-sub");
+    const started = startedInfo(process);
+    if (process.started_by !== "unknown") {
+      const originBadge = el("span", "p-origin o-" + process.started_by, `${started.emoji} ${started.label}`);
+      originBadge.title = started.title;
+      sub.append(originBadge, " ");
+    }
+    sub.append([process.description, formatProcessId(process.id)].filter(Boolean).join(" · "));
+    body.append(el("span", "p-name", process.name), sub);
 
     const meta = el("span", "p-meta");
     const date = parseDate(process.created_at);
@@ -835,6 +907,13 @@
     autonomyChip.textContent = `Autonomie ${level} · ${AUTONOMY[level] || ""}`;
     autonomyChip.className = "chip chip-autonomy lvl-" + level.toLowerCase();
     autonomyChip.hidden = false;
+
+    const started = startedInfo(process);
+    const chip = originChip();
+    chip.textContent = `${started.emoji} ${started.label}`;
+    chip.title = started.title;
+    chip.className = "chip chip-origin o-" + (process.started_by || "unknown");
+    chip.hidden = process.started_by === "unknown" || !process.started_by;
 
     renderProcessStatus(process);
   }
@@ -2842,6 +2921,34 @@
     return p;
   }
 
+  function startedPill(process) {
+    const info = startedInfo(process);
+    const p = pill(`${info.emoji} ${info.label}`, "org-" + (process.started_by || "unknown"));
+    p.title = info.title;
+    return p;
+  }
+
+  // Dashboard-Filter "Gestartet von" (vom Skript erzeugt, neben "Zustand")
+  function dashOriginSelect() {
+    let select = root.querySelector("#dashOrigin");
+    if (!select) {
+      const label = el("label", "dash-field");
+      label.appendChild(el("span", null, "Gestartet von"));
+      select = el("select");
+      select.id = "dashOrigin";
+      [["", "Alle"], ["agent", "🤖 Autonom"], ["human", "👤 Mitarbeiter"], ["request", "📨 Anfrage"],
+       ["unknown", "Unbekannt"]].forEach(([v, t]) => {
+        const o = el("option", null, t);
+        o.value = v;
+        select.appendChild(o);
+      });
+      select.addEventListener("input", () => dash.data && renderOverview());
+      dashState.closest("label").after(label);
+      label.appendChild(select);
+    }
+    return select;
+  }
+
   function levelPill(level) {
     return pill(level || "–", "lvl lvl-" + String(level || "").toLowerCase());
   }
@@ -3373,6 +3480,7 @@
     dashTabs.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("is-active", b.dataset.tab === dash.tab));
     // Zustand + Suche filtern nur die Prozessliste
     dashState.closest("label").hidden = dash.tab !== "processes";
+    dashOriginSelect().closest("label").hidden = dash.tab !== "processes";
     dashSearch.closest("label").hidden = dash.tab !== "processes";
 
     const k = data.kpis;
@@ -3420,8 +3528,10 @@
     const q = dashSearch.value.trim().toLowerCase();
     const state = dashState.value;
 
+    const startedFilter = dashOriginSelect().value;
     let rows = processes.filter(p =>
       (!state || p.state === state) &&
+      (!startedFilter || (p.started_by || "unknown") === startedFilter) &&
       (!q || [p.name, p.description, p.id, formatProcessId(p.id)].some(v => (v || "").toLowerCase().includes(q))));
 
     const { key, dir } = dash.sort;
@@ -3437,7 +3547,7 @@
 
     const table = el("table", "dash-table");
     const head = el("tr");
-    [["name", "Prozess"], ["autonomy_level", "Stufe"], ["state", "Zustand"], ["decisions", "Entsch."],
+    [["name", "Prozess"], ["started_by", "Gestartet"], ["autonomy_level", "Stufe"], ["state", "Zustand"], ["decisions", "Entsch."],
      ["avg_confidence", "Ø Konf."], [null, "Belege"], ["last_activity", "Zuletzt"]].forEach(([k, label]) => {
       const th = el("th", k ? "sortable" : "", label);
       if (k) {
@@ -3491,7 +3601,10 @@
       const levelCell = el("td");
       levelCell.appendChild(levelPill(p.autonomy_level));
 
-      tr.append(nameCell, levelCell, stateCell, decisions, conf, docsCell, el("td", "dash-muted dash-nowrap", relTime(p.last_activity)));
+      const startedCell = el("td");
+      startedCell.appendChild(startedPill(p));
+
+      tr.append(nameCell, startedCell, levelCell, stateCell, decisions, conf, docsCell, el("td", "dash-muted dash-nowrap", relTime(p.last_activity)));
       body.appendChild(tr);
     });
     table.appendChild(body);
@@ -3570,7 +3683,7 @@
     // Kopf
     const top = el("div", "dash-detail-top");
     const chips = el("div", "dash-chips");
-    chips.append(levelPill(p.autonomy_level), statePill(p.state),
+    chips.append(startedPill(p), levelPill(p.autonomy_level), statePill(p.state),
       pill(p.status === "ACTIVE" ? "Aktiv" : "Inaktiv", p.status === "ACTIVE" ? "ok" : ""),
       el("span", "dash-muted", "angelegt " + relTime(p.created_at)));
     top.appendChild(chips);
@@ -3884,13 +3997,13 @@
     const daysAgo = d => new Date(now - d * 86400000).toISOString();
 
     const procs = [
-      { id: 42, name: "Bestellung Holzschrauben", description: "Müller GmbH", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(0) },
-      { id: 41, name: "Kundenauftrag Fenstermontage", description: "Fam. Schmidt", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(1) },
-      { id: 39, name: "Lagerumbuchung Dämmmaterial", description: "Lager Nord → Baustelle", status: "ACTIVE", autonomy_level: "L3", created_at: daysAgo(2) },
-      { id: 44, name: "Zahlung Lieferant Müller", description: "Eingangsrechnung bezahlen", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(0) },
-      { id: 37, name: "Rechnung Badsanierung Weber", description: "Ausgangsrechnung", status: "ACTIVE", autonomy_level: "L1", created_at: daysAgo(4) },
-      { id: 31, name: "Inventur Kleinteile", description: "Abgeschlossen", status: "INACTIVE", autonomy_level: "L3", created_at: daysAgo(13) },
-      { id: 28, name: "Bestellung Fliesenkleber", description: "Pausiert", status: "INACTIVE", autonomy_level: "L2", created_at: daysAgo(19) }
+      { id: 42, origin: "goal", started_by: "agent", name: "Bestellung Holzschrauben", description: "Müller GmbH", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(0) },
+      { id: 41, origin: "web", started_by: "request", name: "Kundenauftrag Fenstermontage", description: "Fam. Schmidt", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(1) },
+      { id: 39, origin: "goal", started_by: "agent", name: "Lagerumbuchung Dämmmaterial", description: "Lager Nord → Baustelle", status: "ACTIVE", autonomy_level: "L3", created_at: daysAgo(2) },
+      { id: 44, origin: "human", started_by: "human", name: "Zahlung Lieferant Müller", description: "Eingangsrechnung bezahlen", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(0) },
+      { id: 37, origin: "mail", started_by: "request", name: "Rechnung Badsanierung Weber", description: "Ausgangsrechnung", status: "ACTIVE", autonomy_level: "L1", created_at: daysAgo(4) },
+      { id: 31, origin: "human", started_by: "human", name: "Inventur Kleinteile", description: "Abgeschlossen", status: "INACTIVE", autonomy_level: "L3", created_at: daysAgo(13) },
+      { id: 28, origin: "human", started_by: "human", name: "Bestellung Fliesenkleber", description: "Pausiert", status: "INACTIVE", autonomy_level: "L2", created_at: daysAgo(19) }
     ];
 
     const msgs = {

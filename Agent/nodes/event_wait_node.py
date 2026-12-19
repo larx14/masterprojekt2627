@@ -68,6 +68,8 @@ def event_wait(state: dict[str, Any]) -> dict:
     event = waits_for.get("event")
     text = answer_text(answer)
     source = answer.get("source", "chat") if isinstance(answer, dict) else "chat"
+    # Who continued the wait (docs/autonomy_integration.md), e.g. the warehouse page
+    trigger = answer.get("trigger_context") if isinstance(answer, dict) else None
 
     if kind == "cancel":
         return {
@@ -96,7 +98,7 @@ def event_wait(state: dict[str, Any]) -> dict:
     if isinstance(answer, dict) and answer.get("event_data"):
         facts[waits_for.get("fact") or event] = answer["event_data"]
 
-    return {
+    update = {
         "wait_note": "",
         "status": "event_confirmed",
         "waited_stages": [*(state.get("waited_stages") or []), stage["id"]],
@@ -107,9 +109,13 @@ def event_wait(state: dict[str, Any]) -> dict:
         "history": [{
             "event": "wait_confirmed", "stage": stage["id"], "wait_for": event,
             "step_id": (step or {}).get("id"), "answer": text, "source": source,
+            **({"trigger_context": trigger} if trigger else {}),
             "timestamp": _now(),
         }],
     }
+    if trigger:
+        update["trigger_context"] = trigger
+    return update
 
 
 def route_after_wait(state: dict[str, Any]) -> Literal["prepare", "stop"]:

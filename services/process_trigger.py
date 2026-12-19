@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 STATUS_TEXT = {"mail": "E-Mail eingegangen …", "followup": "Wiedervorlage …", "human": "Neue Nachricht …",  "goal": "Unternehmensziel überprüfen …", "web": "Neue Anfrage eingegangen …", "external": "Externes Ereignis eingegangen …",
                "portal": "Bestellportal …", "warehouse": "Lager …",
 }
+CHANNEL_TEXT = {"customer_portal": "Bestellportal …", "supplier_portal": "Lieferantenportal …",
+                "warehouse_portal": "Lager …"}
 
 # runner(process_id, message): runs the agent (default: background thread)
 #Runner = Callable[[str, str], None]
@@ -171,7 +173,7 @@ def deliver(
 
     if not ActivityService.try_start(
         process_id,
-        STATUS_TEXT.get(context.source, "Starte …"),
+        CHANNEL_TEXT.get(context.channel or "") or STATUS_TEXT.get(context.source, "Starte …"),
     ):
         return "busy"
 

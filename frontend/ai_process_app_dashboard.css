@@ -359,3 +359,9 @@ td.dash-muted { display: table-cell; }
 .dash-log-line.k-gate { color: var(--dash-purple); }
 .dash-log-line.k-run { font-weight: 700; border-top: 1px solid var(--dash-border); padding-top: 6px; margin-top: 4px; }
 .dash-log-line.k-wait { color: var(--dash-good); }
+
+/* Wer hat den Prozess gestartet */
+.dash-pill.org-agent   { background: var(--dash-purple-soft); color: var(--dash-purple); }
+.dash-pill.org-human   { background: #eef1f6; color: #4b5671; }
+.dash-pill.org-request { background: #e0f2fe; color: #0369a1; }
+.dash-pill.org-unknown { background: #f5f6f9; color: var(--dash-muted); }

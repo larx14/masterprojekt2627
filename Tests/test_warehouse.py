@@ -6,6 +6,7 @@ process of the order as a message with the quantities. No ERPNext, no agent.
 import pytest
 
 from services import process_documents, process_trigger, warehouse_service
+from services.trigger_context import TriggerContext
 from services.warehouse_service import WarehouseError
 
 PO = {"doctype": "Purchase Order", "name": "PUR-ORD-2026-00130", "docstatus": 1, "supplier": "Rhineland Mill",
@@ -25,8 +26,10 @@ def setup(monkeypatch):
                         lambda dt, *a, **k: [{k2: docs[dt][k2] for k2 in docs[dt] if k2 != "items"}])
     calls = {"messages": [], "outcome": "delivered"}
 
-    def deliver(pid, message, source="mail"):
-        calls["messages"].append((pid, message, source))
+    def deliver(pid, message, source=None, *, trigger_context=None, expected_wait_key=None):
+        # same signature as process_trigger.deliver; the warehouse must send a context
+        assert source is None and isinstance(trigger_context, TriggerContext)
+        calls["messages"].append((pid, message, trigger_context))
         return calls["outcome"]
     monkeypatch.setattr(process_trigger, "deliver", deliver)
     # default: the process does not wait at the goods point (no checkpointer in tests)
@@ -70,8 +73,11 @@ def test_goods_in_complete(setup, monkeypatch):
     result = warehouse_service.report("in", PO["name"], [{"item_code": "RM-FLOUR", "qty": 100},
                                                          {"item_code": "RM-SALT", "qty": 10}])
     assert result["delivery"] == "delivered" and result["complete"] is True
-    pid, message, source = setup["messages"][-1]
-    assert pid == "proc-po" and source == "warehouse"
+    pid, message, context = setup["messages"][-1]
+    assert pid == "proc-po"
+    assert (context.source, context.channel, context.actor_role) == ("web", "warehouse_portal", "warehouse_employee")
+    assert context.event_type == "goods_received"
+    assert context.event_id == f"warehouse-event:{result['event_id']}:{PO['name']}"
     assert "Wareneingang" in message and "vollständig" in message and "100 kg RM-FLOUR" in message
     assert warehouse_service.inbound()[0]["last_report"]["status"] == "delivered"
 
@@ -145,4 +151,6 @@ def test_report_continues_the_waiting_run(setup, monkeypatch):
     assert (pid, event, value["source"]) == ("proc-po", "goods_received", "warehouse")
     assert value["event_data"]["items"][0]["qty"] == 60 and "TEILLIEFERUNG" in value["text"]
     assert text.startswith("📥 Das Lager hat den Wareneingang zu PUR-ORD-2026-00130 freigegeben: 60 kg Flour")
+    assert value["trigger_context"]["channel"] == "warehouse_portal"
+    assert value["trigger_context"]["event_type"] == "goods_received"
     assert setup["messages"] == []                        # no new run, the waiting run continues

@@ -239,8 +239,15 @@ def test_run_pauses_before_goods_receipt_and_invoice(graph):
     payload = _run(g, Command(resume={"text": "hab ich erhalten"}), config)
     assert payload["stage"] == "goods_receipt" and payload["note"].startswith("Das kann nur das Lager")
     assert len(tool.calls) == 2
-    payload = _run(g, Command(resume={"text": "hab ich erhalten, nur 18 kg", "source": "warehouse"}), config)
+    warehouse = {"source": "web", "trigger_type": "event", "event_type": "goods_received",
+                 "event_id": "warehouse-event:7:Purchase Order-0001", "channel": "warehouse_portal",
+                 "actor_role": "warehouse_employee", "actor_id": None}
+    payload = _run(g, Command(resume={"text": "hab ich erhalten, nur 18 kg", "source": "warehouse",
+                                      "trigger_context": warehouse}), config)
     assert payload["stage"] == "invoice"
+    # who continued the wait is kept (docs/autonomy_integration.md)
+    confirmed = [h for h in g.get_state(config).values["history"] if h["event"] == "wait_confirmed"][-1]
+    assert confirmed["trigger_context"]["channel"] == "warehouse_portal"
     # only the new document, not the ones already named
     assert [d["doctype"] for d in payload["created"]] == ["Purchase Receipt"]
     assert tool.calls[-1] == "Purchase Receipt"

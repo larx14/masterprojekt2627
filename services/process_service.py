@@ -15,6 +15,22 @@ VALID_ORIGINS = {
     "external",
 }
 
+# Who started a process (docs/autonomy_integration.md), for the UI and the
+# evaluation (RQ2): the agent itself, an employee, or a request from outside.
+STARTED_BY = {
+    "goal": "agent",        # goal deviation (forecast / target state)
+    "followup": "agent",    # follow-up the agent planned itself
+    "human": "human",       # employee via the process page / chat
+    "web": "request",       # customer / supplier portal
+    "mail": "request",      # incoming e-mail
+    "external": "request",  # other external event
+}
+
+
+def started_by(origin):
+    """origin -> "agent" | "human" | "request" | "unknown" (old processes)."""
+    return STARTED_BY.get(origin or "", "unknown")
+
 
 @dataclass(frozen=True)
 class GoalProcessClaim:
@@ -27,7 +43,7 @@ class GoalProcessClaim:
 class ProcessService:
 
     # Spaltenreihenfolge (wichtig für process_routes):
-    # 0 id, 1 name, 2 description, 3 status, 4 created_at, 5 autonomy_level
+    # 0 id, 1 name, 2 description, 3 status, 4 created_at, 5 autonomy_level, 6 origin
 
     """@staticmethod
     def create_process(process_name, description=None, autonomy_level="L1"):
@@ -113,7 +129,7 @@ class ProcessService:
 
         return db.execute(
             """
-            SELECT id, name, description, status, created_at, autonomy_level
+            SELECT id, name, description, status, created_at, autonomy_level, origin
             FROM public.process_list
             ORDER BY created_at DESC
             """
@@ -125,7 +141,7 @@ class ProcessService:
 
         result = db.execute(
             """
-            SELECT id, name, description, status, created_at, autonomy_level
+            SELECT id, name, description, status, created_at, autonomy_level, origin
             FROM public.process_list
             WHERE id = %s
             """,
