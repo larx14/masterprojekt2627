@@ -1,0 +1,250 @@
+/* =========================================================
+   Digital Twin – Styles (alles unter #digital-twin gescoped,
+   Farben wie die AI Process App)
+   ========================================================= */
+
+#digital-twin {
+  --primary: #3b5bfd;
+  --primary-50: #eef2ff;
+  --green: #22c55e;
+  --green-50: #ecfdf3;
+  --orange: #f59e0b;
+  --orange-50: #fff7e6;
+  --red: #ef4444;
+  --red-50: #fef2f2;
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #64748b;
+  --border: #e5e9f2;
+  --bg: #f8f9fc;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .06);
+
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+#digital-twin *,
+#digital-twin *::before,
+#digital-twin *::after { box-sizing: border-box; }
+
+#digital-twin h2,
+#digital-twin h3,
+#digital-twin p { margin: 0; }
+
+/* ---------- Kopf ---------- */
+
+#digital-twin .dt-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+#digital-twin .dt-title { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 240px; }
+#digital-twin .dt-title h2 { font-size: 18px; }
+#digital-twin .dt-title p { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+
+#digital-twin .dt-logo {
+  display: grid; place-items: center; width: 42px; height: 42px;
+  border-radius: 12px; background: var(--primary-50); font-size: 22px;
+}
+
+#digital-twin .dt-live {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, .6); animation: dt-live 2s infinite;
+}
+
+@keyframes dt-live { 70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); } 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); } }
+
+#digital-twin .dt-agent {
+  display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+  border: 1px solid var(--border); border-radius: 12px; background: #fff; min-width: 260px;
+  transition: border-color .3s, background .3s;
+}
+
+#digital-twin .dt-agent div { display: flex; flex-direction: column; line-height: 1.25; }
+#digital-twin .dt-agent span:last-child { color: var(--muted); font-size: 12.5px; }
+#digital-twin .dt-agent-icon { font-size: 22px; }
+#digital-twin .dt-agent.acting { border-color: var(--primary); background: var(--primary-50); }
+
+#digital-twin .dt-actions { display: flex; gap: 8px; }
+
+#digital-twin .dt-btn {
+  height: 38px; padding: 0 14px; border: 1px solid transparent; border-radius: 10px;
+  background: var(--primary); color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+}
+
+#digital-twin .dt-btn:hover { filter: brightness(.95); }
+#digital-twin .dt-btn.ghost { background: #fff; color: var(--text-2); border-color: var(--border); }
+#digital-twin .dt-btn:disabled { opacity: .55; cursor: default; }
+
+/* ---------- KPI-Leiste ---------- */
+
+#digital-twin .dt-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+
+#digital-twin .dt-kpi {
+  display: flex; flex-direction: column; gap: 2px; padding: 12px 14px;
+  border: 1px solid var(--border); border-left: 4px solid var(--green);
+  border-radius: 12px; background: #fff; box-shadow: var(--shadow);
+}
+
+#digital-twin .dt-kpi.warn { border-left-color: var(--orange); }
+#digital-twin .dt-kpi.bad { border-left-color: var(--red); }
+#digital-twin .dt-kpi span { color: var(--muted); font-size: 12px; font-weight: 600; }
+#digital-twin .dt-kpi strong { font-size: 20px; }
+#digital-twin .dt-kpi small { color: var(--muted); font-size: 12px; }
+
+/* ---------- Szene + Panel ---------- */
+
+#digital-twin .dt-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+
+@media (max-width: 1100px) {
+  #digital-twin .dt-body { grid-template-columns: 1fr; }
+}
+
+#digital-twin .dt-stage {
+  position: relative; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 16px; background: #fff; box-shadow: var(--shadow);
+}
+
+#digital-twin svg { display: block; width: 100%; height: auto; }
+
+#digital-twin .dt-label { font-size: 13px; font-weight: 700; fill: var(--text); text-anchor: middle; }
+#digital-twin .dt-label.light { fill: #fff; }
+#digital-twin .dt-small { font-size: 10.5px; fill: var(--muted); text-anchor: middle; }
+#digital-twin .dt-small.start { text-anchor: start; }
+#digital-twin .dt-value { font-size: 16px; font-weight: 700; fill: var(--text); text-anchor: middle; }
+
+#digital-twin .dt-zone { cursor: pointer; transition: opacity .2s; }
+#digital-twin .dt-zone:hover { opacity: .92; }
+#digital-twin .dt-zone:focus { outline: none; }
+#digital-twin .dt-zone:focus-visible > rect:first-child { stroke: var(--primary); stroke-width: 2.5; stroke-dasharray: 6 4; }
+#digital-twin .dt-zone.selected > rect:first-child { stroke: var(--primary); stroke-width: 2.5; }
+
+#digital-twin .dt-road-dash { animation: dt-road 1.2s linear infinite; }
+@keyframes dt-road { to { stroke-dashoffset: -34; } }
+
+#digital-twin .dt-flow { animation: dt-road 1.6s linear infinite; }
+
+#digital-twin .dt-smoke circle { fill: #e2e8f0; opacity: .7; animation: dt-smoke 3.5s ease-in-out infinite; }
+#digital-twin .dt-smoke circle:nth-child(2) { animation-delay: .6s; }
+#digital-twin .dt-smoke circle:nth-child(3) { animation-delay: 1.2s; }
+@keyframes dt-smoke { 0%, 100% { transform: translateY(0); opacity: .7; } 50% { transform: translateY(-6px); opacity: .35; } }
+
+#digital-twin .dt-oven { animation: dt-oven 2.4s ease-in-out infinite; }
+@keyframes dt-oven { 50% { opacity: .75; } }
+
+#digital-twin .dt-pulse { fill: var(--primary); opacity: .25; transform-box: fill-box; transform-origin: center; animation: dt-pulse 2s ease-out infinite; }
+#digital-twin .dt-pulse.acting { fill: var(--orange); }
+@keyframes dt-pulse { 0% { transform: scale(.8); opacity: .45; } 100% { transform: scale(1.8); opacity: 0; } }
+
+#digital-twin .dt-silo-fill { transition: y .8s ease, height .8s ease, fill .4s; }
+#digital-twin #dtGauge { transition: stroke-dasharray .8s ease, stroke .4s; }
+#digital-twin #dtBudgetBar,
+#digital-twin #dtProdBar { transition: width .8s ease, height .8s ease, y .8s ease; }
+
+/* Kennzahlen-Fähnchen */
+#digital-twin .dt-tags { position: absolute; inset: 0; pointer-events: none; }
+
+#digital-twin .dt-tag {
+  position: absolute; transform: translate(-50%, -100%);
+  display: flex; flex-direction: column; align-items: center; gap: 0;
+  padding: 4px 9px; border-radius: 9px; background: rgba(15, 23, 42, .86); color: #fff;
+  font-size: 11.5px; line-height: 1.3; white-space: nowrap; pointer-events: auto; cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .18);
+}
+
+#digital-twin .dt-tag::after {
+  content: ""; position: absolute; bottom: -5px; left: 50%; transform: translateX(-50%);
+  border: 5px solid transparent; border-bottom: 0; border-top-color: rgba(15, 23, 42, .86);
+}
+
+#digital-twin .dt-tag strong { font-size: 13px; }
+#digital-twin .dt-tag.warn { background: #b45309; }
+#digital-twin .dt-tag.warn::after { border-top-color: #b45309; }
+#digital-twin .dt-tag.bad { background: #b91c1c; }
+#digital-twin .dt-tag.bad::after { border-top-color: #b91c1c; }
+
+/* Detail-Panel */
+#digital-twin .dt-panel {
+  display: flex; flex-direction: column; gap: 12px; padding: 16px;
+  border: 1px solid var(--border); border-radius: 16px; background: #fff; box-shadow: var(--shadow);
+  min-height: 300px;
+}
+
+#digital-twin .dt-panel h3 { font-size: 15px; display: flex; align-items: center; gap: 8px; }
+#digital-twin .dt-muted { color: var(--muted); font-size: 12.5px; }
+
+#digital-twin .dt-meter { display: flex; flex-direction: column; gap: 4px; }
+#digital-twin .dt-meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+#digital-twin .dt-meter-head span:last-child { color: var(--muted); }
+
+#digital-twin .dt-track { position: relative; height: 10px; border-radius: 999px; background: #eef1f6; overflow: visible; }
+#digital-twin .dt-fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--green); transition: width .8s ease; }
+#digital-twin .dt-fill.warn { background: var(--orange); }
+#digital-twin .dt-fill.bad { background: var(--red); }
+#digital-twin .dt-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--text-2); border-radius: 2px; }
+#digital-twin .dt-mark.limit { background: var(--red); }
+
+#digital-twin .dt-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+#digital-twin .dt-rows li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
+#digital-twin .dt-rows li:first-child { border-top: 0; }
+
+#digital-twin .dt-chip {
+  display: inline-flex; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  background: var(--green-50); color: #15803d;
+}
+
+#digital-twin .dt-chip.warn { background: var(--orange-50); color: #b45309; }
+#digital-twin .dt-chip.bad { background: var(--red-50); color: #b91c1c; }
+#digital-twin .dt-chip.info { background: var(--primary-50); color: var(--primary); }
+
+#digital-twin .dt-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+#digital-twin .dt-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+/* Ereignisse */
+#digital-twin .dt-feed { padding: 12px 16px; border: 1px solid var(--border); border-radius: 14px; background: #fff; }
+#digital-twin .dt-feed-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+#digital-twin .dt-feed ol { margin: 0; padding: 0; list-style: none; max-height: 132px; overflow: auto; }
+#digital-twin .dt-feed li { display: flex; gap: 10px; padding: 4px 0; font-size: 13px; border-top: 1px solid var(--border); animation: dt-in .4s ease; }
+#digital-twin .dt-feed li:first-child { border-top: 0; }
+#digital-twin .dt-feed time { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 44px; }
+@keyframes dt-in { from { opacity: 0; transform: translateY(-4px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  #digital-twin * { animation: none !important; transition: none !important; }
+}
+
+/* ---------- Live-Daten ---------- */
+#digital-twin .dt-mission { margin-top: 2px; color: var(--text-2); font-size: 12.5px; max-width: 620px; }
+#digital-twin .dt-live.off { background: var(--red); animation: none; }
+#digital-twin .dt-agent { cursor: pointer; }
+#digital-twin .dt-agent.stopped { border-color: var(--red); background: var(--red-50); }
+#digital-twin .dt-agent.goals { border-color: var(--orange); background: var(--orange-50); }
+#digital-twin .dt-pulse.stopped { fill: var(--red); animation: none; opacity: .35; }
+
+#digital-twin .dt-errors {
+  padding: 10px 14px; border: 1px solid #fecaca; border-radius: 12px; background: var(--red-50);
+  color: #991b1b; font-size: 12.5px;
+}
+#digital-twin .dt-errors strong { display: block; margin-bottom: 2px; }
+
+#digital-twin .dt-status { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#digital-twin .dt-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12.5px; }
+#digital-twin .dt-facts dt { color: var(--muted); }
+#digital-twin .dt-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+#digital-twin .dt-mark.safety { background: var(--orange); }
+#digital-twin .dt-mark.max { background: #94a3b8; }
+#digital-twin .dt-sum { border-top: 1px solid var(--border); padding-top: 4px; font-weight: 700; }
+#digital-twin .dt-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
+#digital-twin .dt-item:first-of-type { border-top: 0; }
+#digital-twin .dt-reason { font-size: 12px; color: var(--muted); font-style: italic; }
+#digital-twin .dt-feed .dt-chip { margin-left: auto; }
+#digital-twin .dt-feed span.dt-text { flex: 1; min-width: 0; }
+#digital-twin .dt-link { color: var(--primary); text-decoration: none; }
+#digital-twin .dt-link:hover { text-decoration: underline; }
+#digital-twin .dt-bar { height: 6px; border-radius: 999px; background: #eef1f6; overflow: hidden; min-width: 60px; }
+#digital-twin .dt-bar i { display: block; height: 100%; background: var(--green); }

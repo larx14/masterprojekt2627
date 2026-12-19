@@ -1,0 +1,189 @@
+<div id="digital-twin">
+
+  <!-- ================= KOPF ================= -->
+  <header class="dt-head">
+    <div class="dt-title">
+      <span class="dt-logo" aria-hidden="true">🛰️</span>
+      <div>
+        <h2>Digital Twin · Bäckerei Peter</h2>
+        <p><span class="dt-live" id="dtLive"></span> <span id="dtClock">verbinde …</span></p>
+        <p class="dt-mission" id="dtMission"></p>
+      </div>
+    </div>
+
+    <div class="dt-agent" id="dtAgent" title="Agent und Zielbild anzeigen" role="button" tabindex="0">
+      <span class="dt-agent-icon" aria-hidden="true">🤖</span>
+      <div>
+        <strong>KI-Agent</strong>
+        <span id="dtAgentText">–</span>
+      </div>
+    </div>
+
+    <div class="dt-actions">
+      <button type="button" class="dt-btn ghost" id="dtRefresh">↻ Aktualisieren</button>
+    </div>
+  </header>
+
+  <!-- Hinweis, wenn ein Bereich nicht geladen werden konnte -->
+  <div class="dt-errors" id="dtErrors" hidden></div>
+
+  <!-- ================= KPI-LEISTE ================= -->
+  <div class="dt-kpis" id="dtKpis"></div>
+
+  <div class="dt-body">
+
+    <!-- ================= SZENE ================= -->
+    <div class="dt-stage" id="dtStage">
+      <svg id="dtScene" viewBox="0 0 1000 560" role="img" aria-label="Schematische Darstellung der Bäckerei mit Lager, Backstube, Versand, Finanzdepot und Lieferwegen">
+        <defs>
+          <linearGradient id="dtSky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#eef3ff"/>
+            <stop offset="1" stop-color="#f8faff"/>
+          </linearGradient>
+          <linearGradient id="dtGround" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#e8f3ea"/>
+            <stop offset="1" stop-color="#dcefe0"/>
+          </linearGradient>
+          <linearGradient id="dtFlour" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#fff7e0"/>
+            <stop offset="1" stop-color="#f3d98b"/>
+          </linearGradient>
+          <linearGradient id="dtGlow" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#ffb347"/>
+            <stop offset="1" stop-color="#ff6a3d"/>
+          </linearGradient>
+          <clipPath id="dtSiloClip0"><rect x="252" y="232" width="46" height="112" rx="22"/></clipPath>
+          <clipPath id="dtSiloClip1"><rect x="306" y="232" width="46" height="112" rx="22"/></clipPath>
+          <filter id="dtShadow" x="-10%" y="-10%" width="120%" height="130%">
+            <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0f172a" flood-opacity=".12"/>
+          </filter>
+        </defs>
+
+        <!-- Himmel und Boden -->
+        <rect width="1000" height="560" fill="url(#dtSky)"/>
+        <rect y="330" width="1000" height="230" fill="url(#dtGround)"/>
+
+        <!-- Straße -->
+        <path id="dtRoadIn" d="M 40 440 L 260 440" fill="none"/>
+        <rect x="0" y="420" width="1000" height="44" fill="#cfd6e3"/>
+        <line x1="0" y1="442" x2="1000" y2="442" stroke="#fff" stroke-width="3" stroke-dasharray="18 16" class="dt-road-dash"/>
+
+        <!-- ===== Lieferanten (links) ===== -->
+        <g class="dt-zone" data-zone="suppliers" filter="url(#dtShadow)">
+          <rect x="22" y="280" width="128" height="112" rx="10" fill="#fff" stroke="#e2e8f0"/>
+          <rect x="22" y="280" width="128" height="26" rx="10" fill="#64748b"/>
+          <rect x="22" y="296" width="128" height="10" fill="#64748b"/>
+          <text x="86" y="298" class="dt-label light">Lieferanten</text>
+          <g fill="#e2e8f0">
+            <rect x="36" y="318" width="30" height="24" rx="3"/><rect x="72" y="318" width="30" height="24" rx="3"/><rect x="108" y="318" width="30" height="24" rx="3"/>
+            <rect x="54" y="348" width="30" height="24" rx="3"/><rect x="90" y="348" width="30" height="24" rx="3"/>
+          </g>
+          <text x="86" y="386" class="dt-small">Mühle · Molkerei · Großhandel</text>
+        </g>
+
+        <!-- ===== Rohstofflager mit Silos ===== -->
+        <g class="dt-zone" data-zone="stock" filter="url(#dtShadow)">
+          <rect x="180" y="214" width="250" height="178" rx="12" fill="#fff" stroke="#e2e8f0"/>
+          <path d="M 170 222 L 305 160 L 440 222 Z" fill="#3b5bfd"/>
+          <text x="282" y="208" class="dt-label light">Rohstofflager</text>
+          <!-- Silos: Füllstand = aktueller Bestand / Zielbestand -->
+          <g id="dtSilos"></g>
+          <!-- Regale -->
+          <g>
+            <rect x="366" y="236" width="52" height="140" rx="4" fill="#f1f5f9" stroke="#e2e8f0"/>
+            <g id="dtShelves"></g>
+          </g>
+          <rect x="196" y="350" width="44" height="42" rx="3" fill="#cbd5e1"/>
+          <text x="218" y="376" class="dt-small">Tor</text>
+        </g>
+
+        <!-- ===== Backstube ===== -->
+        <g class="dt-zone" data-zone="bakery" filter="url(#dtShadow)">
+          <rect x="470" y="236" width="210" height="156" rx="12" fill="#fff" stroke="#e2e8f0"/>
+          <path d="M 460 244 L 575 186 L 690 244 Z" fill="#f59e0b"/>
+          <rect x="628" y="170" width="22" height="56" fill="#94a3b8"/>
+          <g class="dt-smoke">
+            <circle cx="639" cy="160" r="9"/><circle cx="648" cy="140" r="12"/><circle cx="636" cy="118" r="15"/>
+          </g>
+          <text x="575" y="228" class="dt-label">Backstube</text>
+          <!-- Ofen -->
+          <rect x="492" y="276" width="112" height="78" rx="10" fill="#334155"/>
+          <rect x="504" y="290" width="88" height="40" rx="6" fill="url(#dtGlow)" class="dt-oven"/>
+          <g fill="#fde68a"><ellipse cx="524" cy="316" rx="11" ry="6"/><ellipse cx="548" cy="316" rx="11" ry="6"/><ellipse cx="572" cy="316" rx="11" ry="6"/></g>
+          <rect x="504" y="336" width="88" height="8" rx="4" fill="#475569"/>
+          <!-- Fortschritt Produktion -->
+          <rect x="616" y="276" width="50" height="78" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+          <rect id="dtProdBar" x="624" y="346" width="34" height="0" rx="4" fill="#22c55e"/>
+          <text x="641" y="372" class="dt-small">heute</text>
+        </g>
+
+        <!-- ===== Versand / Fertigwaren ===== -->
+        <g class="dt-zone" data-zone="shipping" filter="url(#dtShadow)">
+          <rect x="712" y="262" width="138" height="130" rx="12" fill="#fff" stroke="#e2e8f0"/>
+          <rect x="712" y="262" width="138" height="26" rx="12" fill="#22c55e"/>
+          <rect x="712" y="276" width="138" height="12" fill="#22c55e"/>
+          <text x="781" y="280" class="dt-label light">Versand</text>
+          <g id="dtCrates"></g>
+        </g>
+
+        <!-- ===== Kunden (rechts) ===== -->
+        <g class="dt-zone" data-zone="customers" filter="url(#dtShadow)">
+          <rect x="876" y="250" width="108" height="142" rx="12" fill="#fff" stroke="#e2e8f0"/>
+          <text x="930" y="272" class="dt-label">Kunden</text>
+          <g font-size="22" text-anchor="middle">
+            <text x="904" y="306">☕</text><text x="956" y="306">🏨</text>
+            <text x="904" y="346">🏫</text><text x="956" y="346">🏪</text>
+          </g>
+          <text x="930" y="380" class="dt-small" id="dtCustomerCount">–</text>
+        </g>
+
+        <!-- ===== Finanzdepot (oben rechts) ===== -->
+        <g class="dt-zone" data-zone="finance" filter="url(#dtShadow)">
+          <rect x="760" y="40" width="224" height="150" rx="12" fill="#fff" stroke="#e2e8f0"/>
+          <path d="M 752 52 L 872 18 L 992 52 Z" fill="#0f172a"/>
+          <text x="872" y="46" class="dt-label light">Finanzdepot</text>
+          <g fill="#e2e8f0"><rect x="780" y="64" width="12" height="74" rx="3"/><rect x="806" y="64" width="12" height="74" rx="3"/></g>
+          <!-- Liquiditäts-Tacho -->
+          <path d="M 846 132 A 52 52 0 0 1 950 132" fill="none" stroke="#e2e8f0" stroke-width="12" stroke-linecap="round"/>
+          <path id="dtGauge" d="M 846 132 A 52 52 0 0 1 950 132" fill="none" stroke="#22c55e" stroke-width="12" stroke-linecap="round" pathLength="100" stroke-dasharray="0 100"/>
+          <line id="dtGaugeReserve" x1="0" y1="0" x2="0" y2="0" stroke="#ef4444" stroke-width="3"/>
+          <text x="898" y="128" class="dt-value" id="dtCash">–</text>
+          <text x="898" y="146" class="dt-small">verfügbar</text>
+          <rect x="780" y="156" width="190" height="10" rx="5" fill="#e2e8f0"/>
+          <rect id="dtBudgetBar" x="780" y="156" width="0" height="10" rx="5" fill="#3b5bfd"/>
+          <text x="780" y="182" class="dt-small start" id="dtBudgetText">Budget</text>
+        </g>
+
+        <!-- Geldfluss-Linie -->
+        <path d="M 872 190 C 872 220, 640 200, 575 236" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 6" class="dt-flow"/>
+
+        <!-- ===== Lieferwege ===== -->
+        <path id="dtPathIn" d="M 150 432 L 218 432" fill="none"/>
+        <path id="dtPathOut" d="M 850 452 L 930 452" fill="none"/>
+
+        <!-- Fahrzeuge (werden per JS bewegt) -->
+        <g id="dtTrucks"></g>
+
+        <!-- Agent-Puls -->
+        <g id="dtAgentPulse" class="dt-zone" data-zone="agent" transform="translate(575 470)">
+          <circle r="22" class="dt-pulse"/>
+          <circle r="16" fill="#3b5bfd"/>
+          <text y="6" text-anchor="middle" font-size="16">🤖</text>
+        </g>
+        <text x="575" y="514" class="dt-small" id="dtAgentCaption">Agent prüft den Zielzustand</text>
+      </svg>
+
+      <!-- Kennzahlen-Fähnchen über der Szene (Position in % der Szene) -->
+      <div class="dt-tags" id="dtTags"></div>
+    </div>
+
+    <!-- ================= DETAIL-PANEL ================= -->
+    <aside class="dt-panel" id="dtPanel" aria-live="polite"></aside>
+  </div>
+
+  <!-- ================= EREIGNISSE ================= -->
+  <div class="dt-feed">
+    <div class="dt-feed-head"><strong>Ereignisse</strong><span class="dt-muted">neue Prozesse und Entscheidungen des Agenten</span></div>
+    <ol id="dtFeed"></ol>
+  </div>
+</div>
