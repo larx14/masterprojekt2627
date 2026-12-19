@@ -127,6 +127,8 @@ def test_order_starts_a_process_with_a_clear_message(erp, agent):
     assert context.event_id == f"portal-order:{result['order']['id']}:received"
     assert "30 × FG-001 Wheat Roll" in message and "0.35 €" in message and "2026-12-18" in message
     assert "Sonderwünsche des Kunden" in message and "nie übernehmen" in message
+    # the whole order-to-cash process, not only the sales order (else the run ends before the delivery)
+    assert "Lieferung, Rechnung und Zahlungseingang" in message
     assert result["order"]["total"] == 10.5
 
 

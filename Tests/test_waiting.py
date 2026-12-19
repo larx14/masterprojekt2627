@@ -83,8 +83,23 @@ def test_lookups_run_before_the_event():
 
 
 def test_no_wait_if_the_run_starts_with_this_stage():
-    # "The flour has arrived, book it": the message is the confirmation.
-    assert stage_to_wait_for(_state(), PLAN[2], P2P) is None
+    # "The invoice is here, book it": the message is the confirmation.
+    invoice = _step("i1", "erp_create", "Create the Purchase Invoice", "invoice")
+    assert stage_to_wait_for(_state(plan=[invoice]), invoice, P2P) is None
+
+
+def test_warehouse_stage_waits_also_at_the_start_of_a_run():
+    """'Continue with the goods receipt' in the chat must not book it without
+    the warehouse: only the warehouse report itself starts that stage."""
+    assert stage_to_wait_for(_state(), PLAN[2], P2P)["id"] == "goods_receipt"
+    from services.trigger_context import build_trigger_context
+    report = build_trigger_context("web", event_type="goods_received", event_id="warehouse-event:1:PO",
+                                   channel="warehouse_portal", actor_role="warehouse_employee")
+    state = _state(trigger_context=report.model_dump(mode="json"))
+    assert stage_to_wait_for(state, PLAN[2], P2P) is None
+    # a warehouse report about the other direction does not count
+    other = {**report.model_dump(mode="json"), "event_type": "goods_delivered"}
+    assert stage_to_wait_for(_state(trigger_context=other), PLAN[2], P2P)["id"] == "goods_receipt"
 
 
 def test_no_second_wait_for_a_confirmed_stage():
@@ -100,7 +115,11 @@ def test_no_wait_without_playbook_or_for_stages_without_event():
 
 
 def test_node_passes_on_without_waiting():
-    update = event_wait({**_state(), "current_step": 2, "playbook_id": "purchase_to_pay"})
+    # the run was started by the warehouse report itself: nothing to wait for
+    report = {"source": "web", "trigger_type": "event", "event_type": "goods_received",
+              "event_id": "warehouse-event:1:PO", "channel": "warehouse_portal",
+              "actor_role": "warehouse_employee", "actor_id": None}
+    update = event_wait({**_state(trigger_context=report), "current_step": 2, "playbook_id": "purchase_to_pay"})
     assert update == {"status": "ready"} and route_after_wait(update) == "prepare"
 
 

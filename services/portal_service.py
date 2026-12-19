@@ -450,7 +450,8 @@ def place_order(customer: str, items: Any, delivery_date: Any, note: Any = "") -
     message = (f"🛒 Neue Bestellung über das Bestellportal (Portal-Bestellung #{order_id}) "
                f"von Kunde {customer}:\n{_lines(lines)}\nLiefertermin: {day}\n"
                f"Summe laut Portal: {total:.2f} €{_note(note_text)}\n"
-               f"Lege dafür einen Kundenauftrag an.")
+               f"Wickle die Bestellung nach dem Order-to-Cash-Ablauf ab: Kundenauftrag anlegen und "
+               f"bestätigen, falls nötig produzieren, dann Lieferung, Rechnung und Zahlungseingang.")
     outcome = _send(_backend.get(order_id), message, "customer_order_received",
                     f"portal-order:{order_id}:received")
     return {"order": order_view(_backend.get(order_id)), "delivery": outcome,

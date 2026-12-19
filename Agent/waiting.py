@@ -175,6 +175,13 @@ def stage_to_wait_for(
     - something of an EARLIER stage was already written in this run
       (otherwise the employee started this stage himself, e.g. "the money
       has arrived" or a payment from the order portal, see module docstring).
+
+    Exception: a stage only the warehouse may confirm (waits_for.manual false,
+    goods receipt / goods issue) ALWAYS waits, also if the run starts with it
+    ("continue with the delivery" in the chat must not book the Delivery Note
+    without the warehouse). Only a run started by the warehouse report itself
+    (trigger context channel warehouse_portal, event type = this event) is
+    the confirmation and goes on.
     """
 
     if not is_stage_step(state, step):
@@ -188,9 +195,23 @@ def stage_to_wait_for(
         return None
 
     if not wrote_in_this_run(state, playbook, stage):
-        return None
+        if not warehouse_only(stage) or started_by_warehouse(state, stage):
+            return None
 
     return stage
+
+
+def warehouse_only(stage: dict[str, Any]) -> bool:
+    """Only the warehouse page may confirm this stage (manual: false)."""
+    return (stage.get("waits_for") or {}).get("manual", True) is False
+
+
+def started_by_warehouse(state: dict[str, Any], stage: dict[str, Any]) -> bool:
+    """This run was started by the warehouse report of exactly this event
+    (services/warehouse_service.py, process not waiting at that moment)."""
+    trigger = state.get("trigger_context") or {}
+    event = (stage.get("waits_for") or {}).get("event")
+    return trigger.get("channel") == "warehouse_portal" and bool(event) and trigger.get("event_type") == event
 
 
 def new_documents(state: dict[str, Any]) -> list[dict[str, str]]:

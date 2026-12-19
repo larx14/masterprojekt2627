@@ -92,6 +92,14 @@ PROCESS PLAYBOOK:
   e.g. "order"), otherwise null.
 - DOCUMENTS OF THIS PROCESS shows the stages already done: continue with
   the first open stage and use these document IDs.
+- A business case (an order to fulfil, something to buy, an invoice to
+  book) is planned through ALL remaining stages of the playbook, not only
+  the one the message names ("create a sales order for this order" means:
+  sales order, production if needed, delivery, invoice, payment). Stages
+  with a waiting point (goods, invoice, payment) pause the run there by
+  themselves - plan them anyway, never stop the plan before them. Plan
+  fewer stages only if the employee explicitly asks for just one step
+  ("only create the draft").
 
 PLANNING:
 - Use only tools from AVAILABLE TOOLS with their exact names. Give every

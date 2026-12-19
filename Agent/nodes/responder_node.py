@@ -51,7 +51,10 @@ Rules:
   (instruction, chosen_by_employee) are not the agent's choices; do not
   question them or ask about them again.
 - If a PROCESS PLAYBOOK is given and the process is not finished, end with
-  what comes next in one short sentence.
+  what comes next in one short sentence. This run is over and the agent is
+  NOT waiting for anything now: never write that you wait for the warehouse,
+  goods, an invoice or a payment. Say what has to happen next and that the
+  employee can tell you in this chat to continue.
 - If information is missing or the run was aborted: say briefly why and ask
   one concrete question.
 - If the employee stopped the process while the agent was waiting for the
