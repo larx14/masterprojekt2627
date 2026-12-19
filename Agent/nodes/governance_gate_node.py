@@ -348,9 +348,38 @@ def governance_gate(
     }
 
 
+def replan_on_blocked(state: dict[str, Any], cfg: dict[str, Any] | None = None) -> bool:
+    """
+    A blocked action (non-overridable business policy, e.g. delivery
+    capacity) goes to the Replanner instead of ending the run, on the
+    levels in config.yaml replan_on_blocked (default: L3). The Replanner
+    looks for a compliant alternative (other delivery day, packaging unit,
+    smaller quantity); the policy itself is never bypassed - the new plan
+    runs through the Governance gate again. After MAX_REPLANS revisions the
+    run ends and a human decides.
+    """
+
+    if state.get("status") != "blocked":
+        return False
+    if cfg is None:
+        try:
+            from Governance.config import get_config
+            cfg = get_config()
+        except Exception:
+            cfg = {}
+    levels = cfg.get("replan_on_blocked", ["L3"])
+    if levels is True:
+        levels = ["L1", "L2", "L3"]
+    level = (state.get("governance") or {}).get("autonomy_level") or state.get("autonomy_level")
+    if not levels or level not in levels:
+        return False
+    from Agent.nodes.replanner_node import MAX_REPLANS
+    return int(state.get("replan_count") or 0) < MAX_REPLANS
+
+
 def route_after_governance(
     state: dict[str, Any]
-) -> Literal["sample", "execute", "review", "stop"]:
+) -> Literal["sample", "execute", "review", "replan", "stop"]:
 
     status = state.get("status")
 
@@ -360,4 +389,6 @@ def route_after_governance(
         return "execute"
     if status in ("escalate", "needs_human"):
         return "review"
+    if replan_on_blocked(state):
+        return "replan"
     return "stop"

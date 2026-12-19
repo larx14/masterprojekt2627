@@ -4,7 +4,13 @@
 default_autonomy_level: L2
 
 # Enable deterministic business policy enforcement.
-business_policy_enabled: false
+business_policy_enabled: true
+
+# Blockierte Aktion (nicht überstimmbare Geschäftsregel, z. B. Lieferkapazität)
+# auf diesen Stufen an den Replanner statt Lauf beenden: der Agent sucht eine
+# regelkonforme Alternative (anderer Liefertag, Gebinde, kleinere Menge).
+# Die Regel selbst gilt weiter. [] = nie, true = auf jeder Stufe
+replan_on_blocked: [L3]
 
 sampling:
   n_initial: 5        # Samples beim ersten Durchlauf (schreibende Schritte)

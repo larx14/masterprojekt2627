@@ -8,6 +8,7 @@ The LangGraph graph of the agent.
              -> action_preparer (more samples)
              -> executor (auto)
              -> human_review (escalate / needs_human) -> executor | action_preparer
+             -> replanner (blocked by a business policy, L3: compliant alternative)
         -> executor -> evaluator -> condition_evaluator (next step) | replanner
     replanner -> plan_validator
     every stop -> finalizer -> responder -> END
@@ -146,6 +147,7 @@ def build_planning_graph(checkpointer=None, registry: dict[str, Any] | None = No
         "execute": "executor",
         "review": "human_review",
         "sample": "action_preparer",
+        "replan": "replanner",          # blocked on L3: compliant alternative
         "stop": "finalizer",
     })
     builder.add_conditional_edges("human_review", route_after_review, {

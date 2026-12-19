@@ -144,6 +144,25 @@ def fallback_reasons(state: PlanningState) -> list[str]:
 
     parts = []
 
+    # Special case: the Governance gate blocked the action (non-overridable
+    # business policy, L3: see governance_gate_node.replan_on_blocked).
+    # Nothing was executed; the plan has to reach the goal in a compliant way.
+    governance = state.get("governance") or {}
+    if state.get("status") == "blocked" and governance:
+        details = json.dumps(governance.get("rule_details") or {}, ensure_ascii=False, default=str)[:2000]
+        parts.append(
+            "The last step was NOT executed: it was blocked by non-overridable "
+            f"business policies {governance.get('rule_hits') or []} "
+            f"({governance.get('reason') or ''}). Details: {details}. "
+            f"Blocked action: {json.dumps(governance.get('proposal') or {}, ensure_ascii=False, default=str)[:1500]}. "
+            "Find a compliant alternative that still reaches the business goal "
+            "(e.g. another delivery date with free capacity, whole packaging "
+            "units, a smaller quantity or a split). Never repeat the blocked "
+            "action unchanged. If the alternative changes something the "
+            "employee or customer decided (e.g. a confirmed delivery date), "
+            "or no compliant alternative exists, return no steps and explain it."
+        )
+
     # Special case: the tool call itself failed (Executor).
     error = (state.get("execution_error") or "").strip()
     if error:

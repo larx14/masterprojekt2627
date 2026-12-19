@@ -120,9 +120,11 @@ def test_business_gate_blocks_hard_rule_violation(
 
     assert result["governance"]["options"] == []
 
+    # Blocked on every level; on L3 the Replanner looks for a compliant
+    # alternative (config.yaml replan_on_blocked), the rule still applies.
     assert (
         gate_node.route_after_governance(result)
-        == "stop"
+        == ("replan" if level == "L3" else "stop")
     )
 
 
