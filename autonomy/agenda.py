@@ -293,70 +293,28 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
     for row in backend.due(current or now()):
         if not backend.claim(row["id"], "pending", "running"):
             continue                                    # another round has it
-    
-    automatic = bool(
-            row.get("wait_key")
-        )
 
-    try:
+        automatic = bool(row.get("wait_key"))
 
-        if automatic:
+        try:
+            if automatic:
+                outcome = deliver_automatic_deadline(row, deliver)
+            else:
+                outcome = deliver(row["process_id"], message_for(row), "followup")
+        except Exception as exc:
+            outcome = "uncertain" if automatic else f"error: {type(exc).__name__}: {exc}"
 
-                outcome = deliver_automatic_deadline(
-                    row,
-                    deliver,
-                )
-
-        else:
-
-                outcome = deliver(
-                    row["process_id"],
-                    message_for(row),
-                    "followup",
-                )
-
-    except Exception as exc:
-
-            outcome = (
-                "uncertain"
-                if automatic
-                else f"error: {type(exc).__name__}: {exc}"
-            )
-
-    if outcome in ("delivered", "reminded"):
-
-            backend.claim(
-                row["id"],
-                "running",
-                "done",
-                outcome,
-            )
-
-    elif outcome == "stale":
-
-            backend.claim(
-                row["id"],
-                "running",
-                "cancelled",
-                "Waiting point no longer active.",
-            )
-
-    elif outcome == "uncertain":
-
+        if outcome in ("delivered", "reminded"):
+            backend.claim(row["id"], "running", "done", outcome)
+        elif outcome == "stale":
+            backend.claim(row["id"], "running", "cancelled", "Waiting point no longer active.")
+        elif outcome == "uncertain":
             # Do not retry an uncertain handover.
             # Keep the record for manual reconciliation.
             pass
+        else:
+            backend.claim(row["id"], "running", "pending")
 
-    else:
+        results[row["id"]] = outcome
 
-            backend.claim(
-                row["id"],
-                "running",
-                "pending",
-            )
-
-    results[row["id"]] = outcome
-
-
-           
     return results

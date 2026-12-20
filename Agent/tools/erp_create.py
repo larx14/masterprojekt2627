@@ -183,6 +183,48 @@ def complete_stock_units(doctype: str, data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+# Document date of each DocType. ERPNext only knows the real date: a document
+# prepared by erp_map (e.g. a Delivery Note from a Sales Order) carries the real
+# today. With the simulated clock (config/clock.py, SIM_CLOCK=on) these fields
+# get the simulated date; a date the agent set itself is kept.
+TRANSACTION_DATE_DOCTYPES = frozenset({"Material Request", "Purchase Order", "Sales Order", "Quotation"})
+POSTING_DATE_DOCTYPES = frozenset({"Purchase Receipt", "Purchase Invoice", "Delivery Note",
+                                   "Sales Invoice", "Stock Entry", "Payment Entry"})
+INVOICE_DOCTYPES = frozenset({"Purchase Invoice", "Sales Invoice"})
+
+
+def apply_simulated_dates(doctype: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Missing dates, or the real today, become the simulated date."""
+    from config import clock
+
+    if not clock.sim_enabled():
+        return data
+    sim = clock.local()
+    sim_day, real_day = sim.date().isoformat(), clock.local(clock.real_now()).date().isoformat()
+    if sim_day == real_day:
+        return data
+
+    def stale(value: Any) -> bool:
+        return value in (None, "") or str(value)[:10] == real_day
+
+    data = deepcopy(data)
+    if doctype in TRANSACTION_DATE_DOCTYPES and stale(data.get("transaction_date")):
+        data["transaction_date"] = sim_day
+    if doctype in POSTING_DATE_DOCTYPES and stale(data.get("posting_date")):
+        data["posting_date"] = sim_day
+        data["posting_time"] = sim.strftime("%H:%M:%S")
+        data["set_posting_time"] = 1          # else ERPNext books it on the real date
+    if doctype == "Payment Entry" and stale(data.get("reference_date")) and data.get("reference_no"):
+        data["reference_date"] = sim_day
+    if doctype in INVOICE_DOCTYPES:
+        posting = str(data.get("posting_date") or sim_day)[:10]
+        if data.get("due_date") and str(data["due_date"])[:10] < posting:
+            # due date calculated by ERPNext from the real date: let it recalculate
+            data.pop("due_date", None)
+            data.pop("payment_schedule", None)
+    return data
+
+
 def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """Create one draft; never submit or automatically retry a write."""
     if tool != "erp_create":
@@ -198,6 +240,7 @@ def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
         if doctype == "Work Order":
             data = complete_work_order(data)
         data = complete_stock_units(doctype, data)
+        data = apply_simulated_dates(doctype, data)
     except (ValueError, ERPNextError) as exc:
         return {"status": "failed", "result": None, "errors": [str(exc)]}
 
@@ -227,4 +270,4 @@ def run_create_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
             "docstatus": 0,
             "data": deepcopy(document),
         },
-    }
+    }

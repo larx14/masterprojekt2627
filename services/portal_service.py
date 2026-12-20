@@ -197,10 +197,18 @@ def _report_context(report: dict[str, Any]) -> TriggerContext:
         actor_role="supplier", actor_id=report.get("supplier"))
 
 
+def process_gone(exc: Exception) -> bool:
+    """The process of a waiting message was deleted (chat_messages has no
+    process for it): the message can never be delivered."""
+    return type(exc).__name__ == "ForeignKeyViolation" and "process_id" in str(exc)
+
+
 def _deliver(process_id: str, message: str, context: TriggerContext) -> str:
     try:
         return process_trigger.deliver(process_id, message, trigger_context=context)
     except Exception as exc:                     # the portal must answer anyway
+        if process_gone(exc):
+            return "gone"
         print(f"portal: deliver failed: {type(exc).__name__}: {exc}")
         return "busy"
 
@@ -234,7 +242,12 @@ def deliver_pending() -> int:
             continue
         # one message per round and process: the agent runs on it first
         message, event = _pending_entry(pending[0])
-        if _deliver(order["process_id"], message, _customer_context(order, event)) == "delivered":
+        outcome = _deliver(order["process_id"], message, _customer_context(order, event))
+        if outcome == "gone":
+            print(f"portal: process {order['process_id']} was deleted, "
+                  f"{len(pending)} waiting message(s) of order #{order['id']} discarded")
+            _backend.update(order["id"], pending=[])
+        elif outcome == "delivered":
             pending.pop(0)
             delivered += 1
             _backend.update(order["id"], pending=pending)
@@ -786,7 +799,11 @@ def deliver_pending_reports() -> int:
         if report["process_id"] in seen:
             continue
         seen.add(report["process_id"])
-        if _deliver(report["process_id"], report["message"], _report_context(report)) == "delivered":
+        outcome = _deliver(report["process_id"], report["message"], _report_context(report))
+        if outcome == "gone":
+            print(f"portal: process {report['process_id']} was deleted, report #{report['id']} discarded")
+            _reports.set_status(report["id"], "discarded")
+        elif outcome == "delivered":
             _reports.set_status(report["id"], "delivered")
             delivered += 1
     return delivered

@@ -122,3 +122,9 @@ def mock_agent_control(
         "db",
         database,
     )
+
+
+@pytest.fixture(autouse=True)
+def _real_clock(monkeypatch):
+    """Tests never read the simulated clock from the database (SIM_CLOCK in .env)."""
+    monkeypatch.setenv("SIM_CLOCK", "off")

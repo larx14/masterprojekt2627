@@ -24,6 +24,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable
 
+from config import clock
 from services.cache import pmap, ttl_cache
 
 COMPANY_ENV = "AUTONOMY_COMPANY"
@@ -103,7 +104,7 @@ def _materials(company: str, rules: dict[str, Any]) -> list[dict[str, Any]]:
     source = _source()
     stock = source.stock_quantities(company=company, item_codes=codes)
     items = dict(zip(codes, pmap(lambda c: source.get_doc("Item", c) or {}, codes)))
-    today = date.today()
+    today = clock.today()
 
     result = []
     for code in codes:
@@ -156,7 +157,7 @@ def _finance(company: str, rules: dict[str, Any]) -> dict[str, Any]:
 
     finance = rules.get("finance") or {}
     source = _source()
-    today = date.today()
+    today = clock.today()
     as_of = today.isoformat()
 
     funds, liabilities, commitments = pmap(lambda f: f(), [
@@ -338,6 +339,10 @@ def snapshot() -> dict[str, Any]:
     data = dict(zip(parts, values))
     return {
         "checked_at": datetime.now(timezone.utc).isoformat(),
+        # business time (simulated clock, config/clock.py): "today" for due dates
+        "business_now": clock.local().isoformat(),
+        "business_today": clock.today().isoformat(),
+        "simulated": clock.sim_enabled(),
         "company": company,
         "mission": " ".join(str(rules.get("mission") or "").split()),
         "goal_priorities": rules.get("goal_priorities") or [],

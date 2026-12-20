@@ -179,3 +179,8 @@ def test_delete_process_data_deletes_every_table_in_one_transaction(monkeypatch)
     # notes stay (the agent's memory), only unlinked from the process
     assert ("UPDATE public.agent_notes SET process_id = NULL WHERE process_id = %s", ("p-1",)) in statements
     assert result["public.process_list"] == 2
+    # waiting portal / warehouse messages of the process are discarded, not delivered later
+    updates = [sql for sql, _ in statements if sql.startswith("UPDATE public.")]
+    assert any(u.startswith("UPDATE public.portal_orders SET pending = '[]'") for u in updates)
+    assert any("portal_reports SET status = 'discarded'" in u for u in updates)
+    assert any("warehouse_events SET status = 'discarded'" in u for u in updates)

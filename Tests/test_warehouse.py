@@ -154,3 +154,19 @@ def test_report_continues_the_waiting_run(setup, monkeypatch):
     assert value["trigger_context"]["channel"] == "warehouse_portal"
     assert value["trigger_context"]["event_type"] == "goods_received"
     assert setup["messages"] == []                        # no new run, the waiting run continues
+
+
+class ForeignKeyViolation(Exception):
+    """Like psycopg's error when chat_messages has no process for the id."""
+
+
+def test_message_of_a_deleted_process_is_discarded(setup, monkeypatch):
+    setup["outcome"] = "busy"
+    warehouse_service.report("in", PO["name"], [{"item_code": "RM-FLOUR", "qty": 60}])
+    assert len(warehouse_service.get_backend().pending()) == 1
+
+    def gone(*args, **kwargs):
+        raise ForeignKeyViolation('violates foreign key constraint "chat_messages_process_id_fkey"')
+    monkeypatch.setattr(warehouse_service.process_trigger, "deliver", gone)
+    assert warehouse_service.deliver_pending() == 0
+    assert warehouse_service.get_backend().pending() == []
