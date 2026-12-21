@@ -245,6 +245,8 @@ def _deliver(process_id: str, message: str, direction: str | None = None,
             ActivityService.finish(process_id)
         return process_trigger.deliver(process_id, message, trigger_context=context)
     except Exception as exc:
+        if type(exc).__name__ == "ForeignKeyViolation" and "process_id" in str(exc):
+            return "gone"                        # the process was deleted
         print(f"warehouse: deliver failed: {type(exc).__name__}: {exc}")
         return "busy"
 
@@ -317,9 +319,13 @@ def deliver_pending() -> int:
         if event["process_id"] in seen:
             continue
         seen.add(event["process_id"])
-        if _deliver(event["process_id"], event["message"], event.get("direction"), event.get("document"),
-                    event.get("items"),
-                    _context(event["id"], event.get("direction"), event.get("document"))) == "delivered":
+        outcome = _deliver(event["process_id"], event["message"], event.get("direction"), event.get("document"),
+                           event.get("items"),
+                           _context(event["id"], event.get("direction"), event.get("document")))
+        if outcome == "gone":
+            print(f"warehouse: process {event['process_id']} was deleted, message #{event['id']} discarded")
+            _backend.set_status(event["id"], "discarded")
+        elif outcome == "delivered":
             _backend.set_status(event["id"], "delivered")
             delivered += 1
     return delivered

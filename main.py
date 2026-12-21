@@ -26,6 +26,7 @@ from api.agenda_routes import router as agenda_router
 from api.portal_routes import router as portal_router
 from api.warehouse_routes import router as warehouse_router
 from api.twin_routes import router as twin_router
+from api.clock_routes import router as clock_router
 from Mail import poller
 from autonomy import scheduler
 
@@ -107,3 +108,4 @@ app.include_router(agenda_router)
 app.include_router(portal_router)
 app.include_router(warehouse_router)
 app.include_router(twin_router)
+app.include_router(clock_router)

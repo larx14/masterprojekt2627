@@ -370,4 +370,6 @@ def run_due(
 
         results[row["id"]] = outcome
 
+        results[row["id"]] = outcome
+
     return results

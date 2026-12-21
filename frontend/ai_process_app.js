@@ -9,6 +9,7 @@
 
   if (!root || root.dataset.initialized) return;
   root.dataset.initialized = "true";
+  console.info("AI Process App geladen (Version mit Simulationsuhr)");
 
   // =====================================================
   // KONFIGURATION
@@ -3996,6 +3997,7 @@
     const minutesAgo = m => new Date(now - m * 60000).toISOString();
     const daysAgo = d => new Date(now - d * 86400000).toISOString();
 
+    const demoClock = { anchor: Date.parse("2027-01-04T05:00:00Z"), real: Date.now(), speed: 120, paused: false };
     const procs = [
       { id: 42, origin: "goal", started_by: "agent", name: "Bestellung Holzschrauben", description: "Müller GmbH", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(0) },
       { id: 41, origin: "web", started_by: "request", name: "Kundenauftrag Fenstermontage", description: "Fam. Schmidt", status: "ACTIVE", autonomy_level: "L2", created_at: daysAgo(1) },
@@ -4103,6 +4105,20 @@
 
       if (endpoint === "/processes" && method === "GET") return procs.map(p => ({ ...p }));
 
+      // Simulationsuhr (Demo): läuft nur in diesem Browser
+      if (endpoint === "/clock") {
+        const at = demoClock.anchor + (demoClock.paused ? 0 : (Date.now() - demoClock.real) * demoClock.speed);
+        if (method === "POST") {
+          demoClock.anchor = at + (body.jump_hours || 0) * 3600e3;
+          demoClock.real = Date.now();
+          if (body.seconds_per_hour) demoClock.speed = 3600 / body.seconds_per_hour;
+          if (typeof body.paused === "boolean") demoClock.paused = body.paused;
+        }
+        const now = demoClock.anchor + (demoClock.paused ? 0 : (Date.now() - demoClock.real) * demoClock.speed);
+        return { enabled: true, available: true, now: new Date(now).toISOString(), speed: demoClock.speed,
+                 seconds_per_hour: 3600 / demoClock.speed, paused: demoClock.paused };
+      }
+
       if (endpoint === "/processes" && method === "POST") {
         const p = { id: nextId++, ...body, status: "ACTIVE", created_at: new Date().toISOString() };
         procs.unshift(p);
@@ -4134,10 +4150,135 @@
     };
   }
 
+
+  // =====================================================
+  // SIMULATIONSUHR (GET/POST /clock, config/clock.py)
+  // =====================================================
+  // Eine Uhr für alle (Tabelle public.sim_clock): die Seite fragt alle
+  // CLOCK_POLL_MS nach und rechnet dazwischen selbst weiter.
+
+  const CLOCK_POLL_MS = 10000;
+  const CLOCK_SPEEDS = [[30, "30 s/h"], [10, "10 s/h"], [1, "1 s/h"]];
+  let clockState = null;
+  let clockFetchedAt = 0;
+  let clockBusy = false;
+  let clockError = "";
+
+  function clockNowMs() {
+    if (!clockState) return null;
+    const base = Date.parse(clockState.now);
+    if (!clockState.enabled || clockState.paused) return clockState.enabled ? base : Date.now();
+    return base + (performance.now() - clockFetchedAt) * clockState.speed;
+  }
+
+  function clockText(ms) {
+    return new Date(ms).toLocaleString("de-DE", {
+      weekday: "short", day: "2-digit", month: "2-digit", year: "numeric",
+      hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin"
+    });
+  }
+
+  function clockBar() {
+    // steht im HTML; fehlt es dort (älteres HTML im Block), legt das Skript es an
+    let bar = root.querySelector("#simClock");
+    if (!bar) {
+      bar = el("div", "sim-clock");
+      bar.id = "simClock";
+      const head = root.querySelector(".sidebar-head");
+      if (head) head.after(bar);
+      else root.prepend(bar);
+    }
+    return bar;
+  }
+
+  function renderClock() {
+    const bar = clockBar();
+    bar.innerHTML = "";
+    if (!clockState) {
+      bar.append(el("div", "sim-clock-time muted", "🕐 Uhr lädt …"));
+      if (clockError) bar.append(el("div", "sim-clock-note", `Backend /clock nicht erreichbar: ${clockError}`));
+      return;
+    }
+    const sim = clockState.enabled && clockState.available;
+    const time = el("div", "sim-clock-time", (sim ? "🕐 " : "") + clockText(clockNowMs()));
+    time.id = "simClockTime";
+    const note = el("div", "sim-clock-note",
+      !clockState.enabled ? "Echtzeit (Simulationsuhr aus: SIM_CLOCK=on in .env)"
+        : !clockState.available ? "Simulationsuhr fehlt in der DB (sql/014_sim_clock.sql)"
+          : clockState.paused ? "Simulation angehalten" : `Simulation · ${speedLabel(clockState.seconds_per_hour)}`);
+    bar.append(time, note);
+    if (!sim) return;
+
+    const controls = el("div", "sim-clock-controls");
+    const pause = button("sim-btn" + (clockState.paused ? " is-active" : ""), clockState.paused ? "▶ Start" : "⏸ Pause");
+    pause.title = clockState.paused ? "Simulation weiterlaufen lassen" : "Simulation anhalten";
+    pause.addEventListener("click", () => changeClock({ paused: !clockState.paused }));
+    controls.appendChild(pause);
+    CLOCK_SPEEDS.forEach(([sec, label]) => {
+      const active = !clockState.paused && Math.abs(clockState.seconds_per_hour - sec) < 0.01;
+      const b = button("sim-btn" + (active ? " is-active" : ""), label);
+      b.title = `${sec} echte Sekunden = 1 simulierte Stunde`;
+      b.addEventListener("click", () => changeClock({ seconds_per_hour: sec, paused: false }));
+      controls.appendChild(b);
+    });
+    const day = button("sim-btn", "+1 Tag");
+    day.title = "Die simulierte Zeit 24 Stunden vorspulen";
+    day.addEventListener("click", () => changeClock({ jump_hours: 24 }));
+    controls.appendChild(day);
+    bar.appendChild(controls);
+  }
+
+  function speedLabel(secondsPerHour) {
+    if (Math.abs(secondsPerHour - 3600) < 1) return "Echtzeit";
+    return `${Math.round(secondsPerHour * 10) / 10} s = 1 h`;
+  }
+
+  function tickClock() {
+    const t = root.querySelector("#simClockTime");
+    if (t && clockState) t.textContent = (clockState.enabled && clockState.available ? "🕐 " : "") + clockText(clockNowMs());
+  }
+
+  async function loadClock() {
+    try {
+      clockState = await apiRequest("/clock");
+      clockFetchedAt = performance.now();
+      clockError = "";
+    } catch (error) {
+      clockError = error.message || String(error);
+    }
+    renderClock();
+  }
+
+  async function changeClock(change) {
+    if (clockBusy) return;
+    clockBusy = true;
+    try {
+      clockState = await apiRequest("/clock", { method: "POST", body: JSON.stringify(change) });
+      clockFetchedAt = performance.now();
+      renderClock();
+    } catch (error) {
+      toast(`Uhr: ${error.message}`, "error");
+    } finally {
+      clockBusy = false;
+    }
+  }
+
+  function startClock() {
+    try {
+      renderClock();
+    } catch (error) {
+      console.error("Simulationsuhr:", error);
+    }
+    loadClock().catch(error => console.error("Simulationsuhr:", error));
+    setInterval(tickClock, 1000);
+    setInterval(() => { if (!document.hidden) loadClock(); }, CLOCK_POLL_MS);
+  }
+
   // =====================================================
   // INITIALISIERUNG
   // =====================================================
 
+  startClock();
   loadProcesses();
 
 })();

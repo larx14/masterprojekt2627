@@ -279,7 +279,7 @@
       el("td", { class: "num" }, `${num(i.qty)} ${i.uom || ""}`),
       el("td", { class: "num" }, el("input", { type: "number", min: "0", max: String(i.qty), step: "any",
         value: String(i.qty), "data-item": i.item_code, "aria-label": `lieferbar ${i.item_name || i.item_code}` })))));
-    const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrow = today(); tomorrow.setDate(tomorrow.getDate() + 1);
     $("#bpReportDate").value = "";
     $("#bpReportDate").min = isoDate(tomorrow);
     $("#bpReportText").value = "";
@@ -419,8 +419,25 @@
     $("#bpTotal").textContent = euro(total);
   }
 
+  // "heute" = Geschäftsdatum des Backends (Simulationsuhr, GET /clock);
+  // ohne Backend-Uhr das Datum des Browsers
+  let businessDay = null;
+
+  function today() {
+    return businessDay ? new Date(businessDay + "T00:00:00") : new Date();
+  }
+
+  async function loadBusinessDay() {
+    try {
+      const c = await api("/clock");
+      businessDay = c && c.enabled && c.available ? String(c.local || c.now).slice(0, 10) : null;
+    } catch (error) {
+      businessDay = null;
+    }
+  }
+
   function defaultDeliveryDate() {
-    const d = new Date();
+    const d = today();
     d.setDate(d.getDate() + 1);
     return isoDate(d);
   }
@@ -429,7 +446,7 @@
     state.editing = null;
     state.qty = {};
     $("#bpDeliveryDate").value = defaultDeliveryDate();
-    $("#bpDeliveryDate").min = isoDate(new Date());
+    $("#bpDeliveryDate").min = isoDate(today());
     $("#bpNote").value = "";
     $("#bpFormTitle").textContent = "Neue Bestellung";
     $("#bpEditCancel").hidden = true;
@@ -711,6 +728,7 @@
   (async function init() {
     state.supplier = recall("supplier");
     state.customer = recall("customer");
+    await loadBusinessDay();
     resetForm();
     await Promise.all([
       fillSelect($("#bpSupplierSelect"), "/portal/suppliers", state.supplier),

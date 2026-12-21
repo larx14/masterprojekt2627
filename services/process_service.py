@@ -375,6 +375,18 @@ PROCESS_TABLES = (
 )
 
 
+# Waiting messages of a deleted process: kept as history, never delivered.
+DISCARD_QUEUED = (
+    ("public.portal_orders",
+     "UPDATE public.portal_orders SET pending = '[]'::jsonb, updated_at = now() "
+     "WHERE process_id = %s AND pending <> '[]'::jsonb"),
+    ("public.portal_reports",
+     "UPDATE public.portal_reports SET status = 'discarded' WHERE process_id = %s AND status = 'pending'"),
+    ("public.warehouse_events",
+     "UPDATE public.warehouse_events SET status = 'discarded' WHERE process_id = %s AND status = 'pending'"),
+)
+
+
 def delete_process_data(process_id: str) -> dict[str, int]:
     """
     Deletes a process and all its data in one transaction:
@@ -396,6 +408,15 @@ def delete_process_data(process_id: str) -> dict[str, int]:
                         continue
                     cursor.execute(f"DELETE FROM {table} WHERE process_id = %s", (process_id,))
                     deleted[table] = cursor.rowcount
+
+                # Messages still waiting for this process (order portal,
+                # supplier reports, warehouse): discard them, otherwise the
+                # scheduler tries to deliver them to a process that is gone.
+                for table, query in DISCARD_QUEUED:
+                    cursor.execute("SELECT to_regclass(%s) IS NOT NULL AS exists", (table,))
+                    if cursor.fetchone()["exists"]:
+                        cursor.execute(query, (process_id,))
+                        deleted[f"{table} (discarded)"] = cursor.rowcount
 
                 # Notes are the agent's memory across processes: they stay,
                 # only the link to the deleted process is removed.

@@ -92,13 +92,20 @@
   function timeOf(value) {
     const d = new Date(value);
     if (isNaN(d)) return "";
-    const today = new Date().toDateString() === d.toDateString();
+    const today = businessToday().toDateString() === d.toDateString();
     return today ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : shortDate(value);
+  }
+
+  // "heute" = Geschäftsdatum des Backends (Simulationsuhr, config/clock.py)
+  function businessToday() {
+    const d = data && data.business_today ? new Date(data.business_today + "T00:00:00") : new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
   }
 
   function dueLevel(dateText) {
     if (!dateText) return "";
-    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const today = businessToday();
     const d = new Date(dateText); d.setHours(0, 0, 0, 0);
     return d < today ? "bad" : d.getTime() === today.getTime() ? "warn" : "";
   }
@@ -562,8 +569,11 @@
     $("#dtRefresh").disabled = true;
     try {
       data = await api("/twin" + (refresh ? "?refresh=true" : ""));
-      const at = new Date(data.checked_at);
-      $("#dtClock").textContent = `Live aus ERPNext · ${data.company} · Stand ${at.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`;
+      const at = new Date(data.business_now || data.checked_at);
+      const when = at.toLocaleString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      $("#dtClock").textContent = data.simulated
+        ? `Live aus ERPNext · ${data.company} · 🕐 simulierte Zeit ${when}`
+        : `Live aus ERPNext · ${data.company} · Stand ${when}`;
       $("#dtLive").classList.remove("off");
       $("#dtMission").textContent = data.mission ? `Zielbild: ${data.mission}` : "";
       render();
@@ -594,6 +604,7 @@
     const day = (d) => { const x = new Date(now); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
     return {
       checked_at: now.toISOString(), company: "Masterprojekt",
+      business_now: now.toISOString(), business_today: now.toISOString().slice(0, 10), simulated: false,
       mission: "Maintain reliable material availability while minimizing procurement costs and capital commitment, and preserving the company's liquidity at all times.",
       goal_priorities: ["supply_availability", "procurement_costs", "capital_commitment"],
       materials: [

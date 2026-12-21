@@ -399,3 +399,19 @@ def test_answer_to_the_sender_of_an_accepted_mail(monkeypatch):
     assert mail_tools.recipient_allowed("rudolf@example.de", row)
     other = mail_tools.draft("someone@else.de", "Hallo", "x", "p1")
     assert not mail_tools.recipient_allowed("someone@else.de", mail_tools.load_draft(other["name"], "p1"))
+
+
+def test_run_due_without_due_followups():
+    """Regression: no due follow-up must not break the scheduler round."""
+    agenda.create("p-1", "2026-12-20", "Rechnung prüfen", current=NOW)
+    assert agenda.run_due(NOW, lambda *a: "delivered") == {}
+
+
+def test_run_due_hands_over_every_due_followup():
+    """Regression: each due follow-up is delivered, not only the last one."""
+    agenda.create("p-1", "2026-12-15T09:00", "Restmenge prüfen", current=NOW)
+    agenda.create("p-2", "2026-12-15T10:00", "Rechnung prüfen", current=NOW)
+    calls = []
+    result = agenda.run_due(NOW + timedelta(days=2), lambda pid, msg, src: calls.append(pid) or "delivered")
+    assert result == {"1": "delivered", "2": "delivered"} and sorted(calls) == ["p-1", "p-2"]
+    assert agenda.get_backend().get("1")["status"] == agenda.get_backend().get("2")["status"] == "done"

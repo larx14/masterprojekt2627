@@ -337,3 +337,21 @@ def test_portal_events_pass_the_real_process_trigger(erp, monkeypatch):
         ActivityService.finish("proc-real")
     assert result["delivery"] == "delivered"
     assert runs[0][0] == "proc-real" and runs[0][1].channel == "customer_portal"
+
+
+class ForeignKeyViolation(Exception):
+    """Like psycopg's error when chat_messages has no process for the id."""
+
+
+def test_messages_of_a_deleted_process_are_discarded(erp, agent, monkeypatch):
+    agent["outcome"] = "busy"
+    order_id = portal_service.place_order("Grugapark Bistro", [{"item_code": "FG-001", "qty": 30}],
+                                          "2026-12-18")["order"]["id"]
+    assert len(portal_service.get_backend().get(order_id)["pending"]) == 1
+
+    def gone(*args, **kwargs):
+        raise ForeignKeyViolation('insert or update on table "chat_messages" violates foreign key '
+                                  'constraint "chat_messages_process_id_fkey"')
+    monkeypatch.setattr(portal_service.process_trigger, "deliver", gone)
+    assert portal_service.deliver_pending() == 0
+    assert portal_service.get_backend().get(order_id)["pending"] == []     # not tried again every round
