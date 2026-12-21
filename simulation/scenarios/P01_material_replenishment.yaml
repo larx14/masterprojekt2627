@@ -1,0 +1,11 @@
+scenario_id: P01
+name: Proactive Material Replenishment
+company: Masterprojekt
+
+events:
+  - event_id: consumption-001
+    after_hours: 24
+    event_type: material_consumption
+    item_code: RM-001
+    quantity: 500
+    stock_uom: Kg

@@ -12,7 +12,7 @@ processes) are safe: every follow-up is claimed atomically
 
 Off with SCHEDULER=off in .env.
 """
-
+import traceback
 import os
 import threading
 from datetime import datetime, timezone
@@ -264,6 +264,8 @@ def run_once() -> dict:
         print(
             f"Scheduler: {status['last_error']}"
         )
+
+        traceback.print_exc()
 
         return {}
 

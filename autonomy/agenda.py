@@ -275,39 +275,52 @@ def message_for(row: dict[str, Any]) -> str:
             "gefragt, hole die Daten und antworte.")
 
 
-def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
+def run_due(
+    current: datetime | None = None,
+    deliver=None,
+) -> dict[str, str]:
     """
-    Hands every due follow-up to its process. Returns {followup_id: status}.
+    Hand every due follow-up to its process.
 
-    deliver(process_id, message, source) -> "delivered" | "busy" | "waiting_review"
-    (default: services/process_trigger.py). A busy process keeps its
-    follow-up pending: the next round tries again.
+    Returns {followup_id: status}.
+
+    A busy process keeps its follow-up pending
+    so the next scheduler round can retry it.
     """
 
     if deliver is None:
-        from services.process_trigger import deliver as default_deliver
+        from services.process_trigger import (
+            deliver as default_deliver,
+        )
+
         deliver = default_deliver
 
     results = {}
     backend = get_backend()
+
     for row in backend.due(current or now()):
-        if not backend.claim(row["id"], "pending", "running"):
-            continue                                    # another round has it
-    
-    automatic = bool(
+
+        if not backend.claim(
+            row["id"],
+            "pending",
+            "running",
+        ):
+            continue
+
+        automatic = bool(
             row.get("wait_key")
         )
 
-    try:
+        try:
 
-        if automatic:
+            if automatic:
 
                 outcome = deliver_automatic_deadline(
                     row,
                     deliver,
                 )
 
-        else:
+            else:
 
                 outcome = deliver(
                     row["process_id"],
@@ -315,7 +328,7 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
                     "followup",
                 )
 
-    except Exception as exc:
+        except Exception as exc:
 
             outcome = (
                 "uncertain"
@@ -323,7 +336,7 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
                 else f"error: {type(exc).__name__}: {exc}"
             )
 
-    if outcome in ("delivered", "reminded"):
+        if outcome in ("delivered", "reminded"):
 
             backend.claim(
                 row["id"],
@@ -332,7 +345,7 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
                 outcome,
             )
 
-    elif outcome == "stale":
+        elif outcome == "stale":
 
             backend.claim(
                 row["id"],
@@ -341,13 +354,13 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
                 "Waiting point no longer active.",
             )
 
-    elif outcome == "uncertain":
+        elif outcome == "uncertain":
 
             # Do not retry an uncertain handover.
             # Keep the record for manual reconciliation.
             pass
 
-    else:
+        else:
 
             backend.claim(
                 row["id"],
@@ -355,8 +368,6 @@ def run_due(current: datetime | None = None, deliver=None) -> dict[str, str]:
                 "pending",
             )
 
-    results[row["id"]] = outcome
+        results[row["id"]] = outcome
 
-
-           
     return results
