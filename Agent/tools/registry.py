@@ -118,7 +118,9 @@ REQUIRED_FIELDS: dict[str, str] = {
         "items[item_code, qty, schedule_date, warehouse]. "
         "Default: schedule_date = transaction_date, if not given. "
         "Default: material_request_type = Purchase when the employee wants to "
-        "buy, order or procure (beschaffen, bestellen, kaufen)."
+        "buy, order or procure (beschaffen, bestellen, kaufen). "
+        "Goods for one of our branches: material_request_type = Material Transfer, "
+        "per item from_warehouse (the bakehouse) and warehouse (the branch)."
     ),
     "Purchase Receipt": "supplier, company, posting_date, items[item_code, qty, rate, warehouse]",
     "Purchase Invoice": "supplier, company, posting_date, items[item_code, qty, rate]",
@@ -146,13 +148,17 @@ REQUIRED_FIELDS: dict[str, str] = {
         "(customer, company, posting_date, due_date, items[item_code, qty, rate])."
     ),
     "Work Order": (
-        "production_item, qty, company, wip_warehouse, fg_warehouse, planned_start_date "
-        "(YYYY-MM-DD HH:MM:SS). Optional: sales_order. bom_no: leave it out, the tool takes "
+        "production_item (the item code), qty (goods for a customer order or a branch: "
+        "to_produce of erp_production_check), company, wip_warehouse, fg_warehouse, "
+        "planned_start_date (YYYY-MM-DD without a time: the delivery date of the customer "
+        "order, else today). Optional: sales_order. bom_no: leave it out, the tool takes "
         "the default BOM of the item (never ask for it). Raw materials come from the BOM."
     ),
     "Stock Entry": (
         "Create it from the submitted Work Order with erp_map (mapping_args purpose "
-        "'Material Transfer for Manufacture' or 'Manufacture' and qty)."
+        "'Material Transfer for Manufacture' or 'Manufacture' and qty) or, for a branch, "
+        "from the submitted Material Request (Material Transfer). Take the prepared "
+        "document as it is; change qty only if the employee reports another quantity."
     ),
 }
 
@@ -334,7 +340,7 @@ def render_mapping_overview() -> str:
 
     return "\n".join(lines)
 
-# Selling and production (playbooks/order_to_cash.yaml, production.yaml)
+# Selling (playbooks/order_to_cash.yaml)
 MAPPING_METHODS.update({
     ("Quotation", "Sales Order"):
         "erpnext.selling.doctype.quotation.quotation.make_sales_order",
@@ -344,6 +350,9 @@ MAPPING_METHODS.update({
         "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice",
     ("Delivery Note", "Sales Invoice"):
         "erpnext.stock.doctype.delivery_note.delivery_note.make_sales_invoice",
+    # Supply of the branches (playbooks/branch_supply.yaml)
+    ("Material Request", "Stock Entry"):
+        "erpnext.stock.doctype.material_request.material_request.make_stock_entry",
 })
 
 # Mappings that are no "make_mapped_doc" methods (own call in erp_map.py)
@@ -361,6 +370,12 @@ def render_mapping_overview() -> str:
         lines.append(f"- {source} -> {target}")
     return "\n".join(lines)
 
+
+# System fields: only ERPNext sets them (erp_create refuses them).
+PROTECTED_FIELDS = frozenset({
+    "name", "doctype", "docstatus", "owner", "creation", "modified",
+    "modified_by", "workflow_state", "amended_from",
+})
 
 # Only approved create fields are forwarded from mapped ERPNext documents.
 
@@ -449,16 +464,18 @@ MAPPED_DOCUMENT_PROFILES = {
         "required_header_fields": ("customer", "company"),
         "required_item_fields": ("item_code", "qty", "rate"),
     },
-    # Production
+    # Production (Work Order) and supply of the branches (Material Request).
+    # ERPNext prepares the document completely and calculates amounts, transfer
+    # quantity and posting time itself: only these fields (Agent/draft_completion.py).
     "Stock Entry": {
         "source_doctype": "Work Order",
+        "only_approved": True,
         "header_fields": ("stock_entry_type", "purpose", "company", "work_order", "fg_completed_qty",
                           "from_bom", "bom_no", "use_multi_level_bom", "from_warehouse", "to_warehouse"),
-        "item_fields": ("item_code", "qty", "transfer_qty", "uom", "stock_uom", "conversion_factor",
-                        "s_warehouse", "t_warehouse", "is_finished_item", "basic_rate"),
+        "item_fields": ("item_code", "qty", "uom", "stock_uom", "conversion_factor",
+                        "s_warehouse", "t_warehouse", "is_finished_item",
+                        "material_request", "material_request_item"),
     },
-        
-
 }
 PAYMENT_ENTRY_PROFILE = {
     "source_doctype": "Purchase Invoice",

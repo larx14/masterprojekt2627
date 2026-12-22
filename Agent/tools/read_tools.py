@@ -19,6 +19,8 @@ from Agent.tools.registry import AVAILABLE_DOCTYPES, render_registry_overview
 
 LIMIT = 20
 RESULT_FIELDS = {"found": "bool", "count": "int", "name": "str", "data": "list"}
+# The conditions of a plan use "eq" / "ne"; models write them into filters, too.
+OPERATORS = {"eq": "=", "==": "=", "ne": "!="}
 
 
 def get_read_tool_specs() -> list[dict]:
@@ -62,6 +64,13 @@ def _envelope(data: list[dict], count: int | None = None) -> dict:
     return {"found": count > 0, "count": count, "name": name, "data": data}
 
 
+def _filters(filters):
+    """The filters with the operators ERPNext knows."""
+    return [[f[0], OPERATORS.get(f[1], f[1]), *f[2:]]
+            if isinstance(f, (list, tuple)) and len(f) > 2 and isinstance(f[1], str) else f
+            for f in filters or []]
+
+
 def run_read_tool(tool: str, args: dict) -> dict:
     """
     Führt ein Read-Tool aus. Rückgabe im Format der step_results:
@@ -79,7 +88,7 @@ def run_read_tool(tool: str, args: dict) -> dict:
     try:
         if tool == "erp_search":
             rows = client.get_list(
-                doctype, args["filters"], AVAILABLE_DOCTYPES[doctype], LIMIT
+                doctype, _filters(args["filters"]), AVAILABLE_DOCTYPES[doctype], LIMIT
             )
             result = _envelope(rows)
 
@@ -88,7 +97,7 @@ def run_read_tool(tool: str, args: dict) -> dict:
             result = _envelope([doc] if doc else [])
 
         elif tool == "erp_count":
-            result = _envelope([], client.get_count(doctype, args["filters"]))
+            result = _envelope([], client.get_count(doctype, _filters(args["filters"])))
 
         else:
             return {"status": "failed", "result": None,

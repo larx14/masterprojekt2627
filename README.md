@@ -91,19 +91,28 @@ aus `MAIL_ALLOWED_SENDERS` (Standard: `INVOICE_ALLOWED_SENDERS`).
 Wiedervorlagen an ihren Prozess (später automatisch durch den Scheduler).
 `GET /agenda` zeigt alle offenen.
 
-## Verkaufen und Produzieren
+## Verkaufen, Produzieren, Filialen beliefern
 
-Neben Purchase-to-Pay gibt es zwei weitere Playbooks (`playbooks/`):
+Neben Purchase-to-Pay gibt es drei weitere Playbooks (`playbooks/`), aufgebaut wie der Einkauf:
 
-- `order_to_cash.yaml`: Anfrage → (Quotation) → Sales Order → Delivery Note → Sales Invoice → Payment Entry (Zahlungseingang)
+- `order_to_cash.yaml`: Anfrage → (Quotation) → Sales Order → bei Bedarf Produktion → Delivery Note → Sales Invoice → Payment Entry (Zahlungseingang)
 - `production.yaml`: Produktions-Check → Work Order → Stock Entry (Material an Produktion) → Stock Entry (Fertigware)
+- `branch_supply.yaml`: Material Request (Typ Material Transfer) → bei Bedarf Produktion → Stock Entry (Backstube an Filiale)
 
-Neue Werkzeuge (nur lesen):
+Die Produktionsschritte stehen nur in `production.yaml`. Verkauf und Filialbelieferung binden sie mit `- use: production` ein.
 
-- `erp_production_check(item, qty)`: Rezept (Standard-BOM), Bedarf je Rohstoff, Bestand, Fehlmengen, maximal produzierbare Menge
+**Welches Playbook?** (`Agent/playbooks.py`) Es entscheiden der Reihe nach: Belege des Prozesses, auslösendes Ereignis (`events`), Wörter der Nachricht (`strong_triggers` zählen 3 Punkte, `triggers` 1 Punkt), Chatverlauf, Default. Kurze Antworten („50 Stück“) behalten das Playbook des letzten Laufs.
+
+**Wartepunkte**: Material da (prüft der Agent selbst), Produktion fertig, Ware raus (nur Lager-Seite), Ware in der Filiale, Zahlung da. Die Produktion wartet immer auf die Fertigmeldung, auch für einen Kundenauftrag (`always: true`). „Fertig, aber nur 45“ bucht 45.
+
+**Fehlende Rohstoffe** (`services/material_supply.py`): Vor der Materialumlagerung prüft der Agent den Bestand für den Arbeitsauftrag. Fehlt etwas, startet er selbst einen Einkaufsprozess je Lieferant (gleiche Autonomiestufe, Herkunft „Autonom“, ganze Packungen, Mindestbestellwert). Sobald der Wareneingang gebucht ist, läuft die Produktion automatisch weiter (Scheduler, alle 30 s); der Einkauf läuft parallel bis zur Zahlung. Was das Lager schon erwartet, wird nicht doppelt bestellt.
+
+Werkzeuge dafür (nur lesen):
+
+- `erp_production_check(item, qty)`: Rezept (Standard-BOM), Bedarf je Rohstoff, Bestand, Fehlmengen, maximal produzierbare Menge; `needs_production` / `to_produce`: muss gebacken werden und wie viel (Bestand der Backstube, ohne Filialen)
 - `erp_situation_report(sections)`: Lagebericht in einem Aufruf – Lager (unter Sicherheitsbestand), offene/überfällige Bestellungen, offene/verspätete Kundenaufträge, offene Arbeitsaufträge, offene/überfällige Forderungen und Verbindlichkeiten, Bank-/Kassenstand, offene Wiedervorlagen und Mails. Fällt ein Bereich aus, kommen die anderen trotzdem (`errors`).
 
-`erp_create`/`erp_submit` können zusätzlich Customer, Quotation, Sales Order, Delivery Note, Sales Invoice, Work Order und Stock Entry. `erp_map` kann zusätzlich Quotation→Sales Order, Sales Order→Delivery Note/Sales Invoice, Delivery Note→Sales Invoice, Sales Invoice→Payment Entry und Work Order→Stock Entry (`mapping_args`: `purpose`, `qty`).
+`erp_create`/`erp_submit` können zusätzlich Customer, Quotation, Sales Order, Delivery Note, Sales Invoice, Work Order und Stock Entry. `erp_map` kann zusätzlich Quotation→Sales Order, Sales Order→Delivery Note/Sales Invoice, Delivery Note→Sales Invoice, Sales Invoice→Payment Entry, Work Order→Stock Entry (`mapping_args`: `purpose`, `qty`) und Material Request→Stock Entry (Filiale).
 
 Harte Regeln für den Verkauf (`Governance/config.yaml`): `escalate_new_customer` (Kunde ohne gebuchten Sales Order) und `block_below_cost` (Verkaufspreis unter `valuation_rate`). Die Preisabweichungs-Regel gilt nur noch für Einkaufsbelege. Eingehende Zahlungen (Payment Entry) sind wie ausgehende Risikoklasse `payment`.
 
@@ -127,6 +136,10 @@ Eigene Seite in ERPNext (`frontend/bestellportal.html/.css/.js`, Custom HTML Blo
 - **Sonderwünsche** (Kunde, Freitext): gelten nur für diese Bestellung. Der Agent setzt um, was mit seinen Werkzeugen geht (z. B. Teillieferungen, Liefertermin je Position) und meldet den Rest dem Mitarbeiter. Preise, Rabatte, Zahlungsbedingungen, Bankdaten und andere Aufträge werden nie aus dem Text übernommen (Playbook `order_to_cash`).
 - **Lieferung / Problem melden** (Lieferant): Teillieferung (lieferbare Menge je Artikel), Lieferverzug (neues Datum) oder sonstiges Problem. Geht an den Prozess der Bestellung; der Agent reduziert die Bestellung, bestellt den Rest woanders, setzt eine Wiedervorlage o. Ä. (Playbook `purchase_to_pay`). Tabelle `sql/010_portal_reports.sql`.
 - `.env`: `PORTAL_PROCESS_LEVEL` (Autonomiestufe neuer Portal-Prozesse, Standard wie `MAIL_NEW_PROCESS_LEVEL`).
+
+## Startseite
+
+Fläche oben auf `/app/home` in ERPNext (`frontend/startseite.html/.css/.js`, Custom HTML Block „Erik Startseite“): Erik sagt live, was ansteht, darunter geht es zu Lager, Bestellportal und Digital Twin. Fragt nur lesend `/processes`, `/processes/activity` und `/warehouse/...` ab.
 
 ## Lager-UI
 

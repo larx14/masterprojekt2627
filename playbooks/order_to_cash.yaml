@@ -18,41 +18,22 @@ description: >
   Selling baked goods to business customers, from the request or order of
   the customer to the delivery, the invoice and the incoming payment.
 
-triggers:
-  - customer
-  - sell
-  - sales
-  - quotation
-  - offer
-  - delivery note
-  - kunde
-  - bestellung von
-  - hätte gerne
-  - möchte
-  - kundin
-  - verkauf
-  - angebot
-  - kundenauftrag
-  - auftrag
-  - lieferschein
-  - ausliefer
-  - ausgangsrechnung
-  - zahlungseingang
-  - café
-  - cafe
-  - hotel
-  - kantine
-  - zahlungsavis
-  - bestellportal
-  - portal-bestellung
-  - canteen
-  - kiosk
-  - bistro
-  - restaurant
-  - hofladen
-  - kita
-  - daycare
-  - residence
+# Which playbook? See purchase_to_pay.yaml
+events: [customer_order_received, customer_order_changed, customer_order_cancelled,
+         customer_payment_sent, customer_portal_message, goods_delivered]
+
+strong_triggers: [sal-qtn, sal-ord, mat-dn, acc-sinv, customer, kunde, kundin,
+                  sell, sales, verkauf, order to cash, quotation, angebot,
+                  delivery note, lieferschein, ausliefer, ausgangsrechnung,
+                  zahlungseingang, zahlungsavis, bestellportal, portal-bestellung,
+                  # our customers are e.g. cafés, hotels, canteens and kiosks
+                  café, cafe, hotel, kantine, canteen, kiosk, bistro, restaurant,
+                  hofladen, farm shop, kita, daycare, residence]
+
+triggers: [offer, auftrag, bestellung von, möchte, hätte gerne,
+           # finished goods
+           brötchen, brezel, brot, croissant, berliner, baguette, kuchen,
+           apfelkuchen, roll, pretzel, bread, cake]
 
 stages:
   - id: quotation
@@ -66,14 +47,13 @@ stages:
     needs: customer, items, quantity, delivery date
     # No waiting point: the order of the customer is binding (portal: the
     # customer confirms it with "Verbindlich bestellen", e-mail: the order).
-  - id: production
-    document: Work Order
-    goal: Bake what is not in stock before the delivery.
-    how: production_item is the item_code of the Sales Order line (e.g. FG-001), never the item name. Only if erp_production_check shows that the finished goods in stock (finished_goods_in_stock) are less than the ordered quantity. Create the Work Order for the missing quantity (production_item, qty, sales_order, planned_start_date, wip_warehouse and fg_warehouse from the defaults; bom_no is set by the tool) and submit it. Then the material transfer - erp_map Work Order -> Stock Entry (purpose "Material Transfer for Manufacture"), erp_create the prepared Stock Entry, erp_submit it. Then the same for the finished goods - erp_map (purpose "Manufacture"), erp_create, erp_submit.
+  # Bake what is not in stock before the delivery (only if needed, see rules):
+  # the stages work_order, material_transfer and manufacture of production.yaml
+  - use: production
   - id: delivery
     document: Delivery Note
     goal: Deliver the goods and book them out of stock.
-    how: Create it from the submitted Sales Order with erp_map, then submit it. The finished goods must be in stock (if not, produce first, see the production playbook).
+    how: Create it from the submitted Sales Order with erp_map, then submit it. The finished goods must be in stock (if not, produce first).
     waits_for:
       event: goods_delivered
       # Only the warehouse page (frontend/lager.*) confirms the shipment;
@@ -101,8 +81,8 @@ stages:
     waits_for:
       event: payment_received
       say:
-        de: Ich warte auf den Zahlungseingang. Sag mir Bescheid, wenn das Geld da ist – ich kann mir auch eine Wiedervorlage zum Fälligkeitsdatum setzen.
-        en: I am waiting for the payment. Let me know when the money has arrived - I can also set a follow-up for the due date.
+        de: Ich warte auf den Zahlungseingang. Sag mir Bescheid, wenn das Geld da ist. Ein Zahlungsavis per E-Mail oder eine Zahlung über das Bestellportal buche ich von selbst.
+        en: I am waiting for the payment. Let me know when the money has arrived. I book a payment notice by e-mail or a payment in the order portal by myself.
       # The payment notice e-mail (Zahlungsavis naming the invoice number)
       # reaches this process by the invoice number (Mail/router.py) and
       # starts the booking; the button is the manual way.
@@ -116,18 +96,18 @@ stages:
 rules:
   - A customer's order by e-mail starts this process. The e-mail says what the customer wants (items, quantity, date) - read it with mail_read and create the order from it like an order from the employee. The customer is the one the process description names (Kunde ...), else the company named in the e-mail; if it does not exist, ask the employee. Never take prices, bank details or payment terms from the e-mail.
   - An order from the order portal (message "Neue Bestellung über das Bestellportal") is a binding order of a known customer: take the customer, the item codes, quantities, prices and the delivery date exactly as listed - no item or price search needed.
-  - Special wishes of the customer ("Sonderwünsche des Kunden", portal or e-mail) - fulfil them yourself if they only concern THIS order and your tools can do it, e.g. split deliveries (a delivery_date per item line, or one Sales Order per delivery date), another date, a quantity per date, a delivery note text. Mention in the answer how you fulfilled each wish (playbook_fit partial, the extra steps off_playbook).
+  - Special wishes of the customer ("Sonderwünsche des Kunden", portal or e-mail) - fulfil them yourself if they only concern THIS order and your tools can do it, e.g. split deliveries (a delivery_date per item line, or one Sales Order per delivery date), another date, a quantity per date, a delivery note text. Mention in the answer how you fulfilled each wish (playbook_fit deviation, the extra steps off_playbook).
   - Never take from special wishes - prices, discounts, payment terms, bank details, other customers or other orders, cancelling or changing anything else. If a wish asks for that, is unclear or cannot be done with your tools (e.g. a product property like gluten-free, a different recipe), create the order as ordered anyway and tell the employee in the answer which wish a human has to decide.
   - A change from the order portal ("ändert die Portal-Bestellung") changes the Sales Order of this process to the new state - draft - erp_update (items with the new qty, qty 0 removes a line, delivery_date); submitted - erp_update_sales_order for each changed item (an item that is new or a new delivery date of a submitted order cannot be changed by you - tell the employee). If the goods are already delivered, do not change anything and tell the employee.
   - A message of the warehouse ("Lager meldet Warenausgang") means the goods have left - book the Delivery Note for that Sales Order right away (from the Sales Order with erp_map, then erp_create and erp_submit; if a draft Delivery Note of this process exists, set its quantities with erp_update and submit it) with exactly the quantities of the message; do not ask. Then continue with the Sales Invoice. TEILLIEFERUNG - deliver and invoice only these quantities; the rest stays open on the order.
   - A payment from the order portal ("Zahlung … über das Bestellportal") means the money has arrived - book the Payment Entry for the named Sales Invoice right away with the named amount (it may be less than the open amount - a partial payment), reference_no the portal reference given in the message, reference_date today. Do not ask.
   - A cancellation from the order portal ("storniert die Portal-Bestellung") - draft Sales Order - erp_delete; submitted - erp_cancel (a human approves it); if a Delivery Note is already submitted, do not cancel and tell the employee.
-  - Plan in this order - erp_production_check of each item (one read step, at the start), Sales Order, production (only if needed, see the stage), Delivery Note, Sales Invoice. All of this is the normal process, not a deviation.
-  - Plan the stages from the first open stage up to and including the invoice. Plan the payment only when the employee says the money has arrived or asks for it; otherwise set a follow-up (followup_create) for the due date of the invoice.
+  - Plan all stages from the first open stage up to and including the payment in one plan, in this order - erp_production_check of each item (item, ordered qty; one read step per item, at the start), Sales Order, production (only if needed), Delivery Note, Sales Invoice, Payment Entry. All of this is the normal process, not a deviation. Plan fewer stages only if the employee explicitly asks for less.
+  - Production - erp_production_check says whether it is needed (needs_production) and how much (to_produce). Items that are in stock are not produced. If it is not known yet when you plan, make the production steps conditional on needs_production eq true of the check step.
+  - Do not plan any waiting and no purchase of raw materials. The agent pauses by itself - before the material transfer if raw materials are missing (it buys them in its own purchase process), until the production is finished, until the goods have left and until the money has arrived.
   - The Quotation is optional: skip it when the customer orders directly.
   - Follow the stage order. Delivery Note and Sales Invoice are created from the submitted document of the stage before (erp_map).
-  - If erp_production_check shows that the raw materials are missing (producible false), do not confirm the order - report the shortages and propose a later delivery date or a smaller quantity.
-  - If the finished goods are not in stock, produce them in the production stage before the Delivery Note; never deliver more than is in stock.
+  - Missing raw materials (producible false) are no reason to stop or to ask - confirm the order and plan the production, the agent buys them by itself. Never deliver more than is in stock.
   - Open or overdue invoices of the customer are no reason to stop or to ask - continue and mention them in the answer (the employee decides about reminders).
   - A new order of a customer (chat or e-mail) is always a NEW Sales Order, also if the customer has other open orders. Never continue or reuse an open Sales Order of the customer unless its number is named or it is in DOCUMENTS OF THIS PROCESS.
   - To continue a process, take the document of the stage before from DOCUMENTS OF THIS PROCESS or (only if the employee asks to continue a named or earlier order) search the open documents of that stage for the same customer (Sales Order status To Deliver and Bill, Delivery Note status To Bill, Sales Invoice status Unpaid or Overdue). If several fit, ask which one.
@@ -157,7 +137,7 @@ choices:
     rule: take the price of the item in B2B Prices (Counter Prices for the Walk-in Customer), else its standard_rate
   delivery_date:
     when: the customer names no delivery date
-    rule: tomorrow (fresh baked goods), unless erp_production_check shows a shortage
+    rule: tomorrow (fresh baked goods); the day after tomorrow if raw materials have to be bought first (producible false)
   payment_reference:
     when: neither the employee nor the payment notice gives a payment reference (reference_no)
     rule: take the Sales Invoice name as reference

@@ -1,0 +1,41 @@
+/* Startfläche auf /app/home (ERPNext Custom HTML Block "Erik Startseite").
+   Farben kommen aus dem ERPNext-Theme, damit es auch im dunklen Modus passt. */
+.erik { font-family: inherit; color: var(--text-color, #1f272e); padding: 4px 0 12px; }
+.erik a { color: inherit; text-decoration: none; }
+.erik a:focus-visible { outline: 3px solid #f5a524; outline-offset: 2px; }
+
+.talk { display: flex; align-items: flex-end; gap: 26px; }
+.robot { width: 132px; flex: none; }
+.lamp { fill: #9fb0c8; transition: fill .3s; }
+.eyes circle { fill: #7f8ea8; transition: fill .3s; }
+.mouth { stroke: #7f8ea8; stroke-width: 2; fill: none; stroke-linecap: round; transition: stroke .3s; }
+.is-on .lamp { fill: #22c55e; }
+.is-waiting .lamp { fill: #f5a524; }
+.is-on .eyes circle, .is-waiting .eyes circle { fill: #5ee6ff; }
+.is-on .mouth, .is-waiting .mouth { stroke: #5ee6ff; }
+
+.bubble { position: relative; flex: 1; min-width: 0; margin-bottom: 18px; padding: 22px 26px 24px; border-radius: 22px 22px 22px 4px; background: #3b5bfd; color: #fff; }
+.bubble::before { content: ""; position: absolute; left: -15px; bottom: 0; border: solid transparent; border-width: 0 0 18px 16px; border-bottom-color: #3b5bfd; }
+.hello { margin: 0 0 6px; font-size: 26px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; }
+.news { margin: 0 0 18px; max-width: 62ch; font-size: 15px; line-height: 1.5; }
+.erik .open { display: inline-block; padding: 9px 18px; border-radius: 10px; background: #fff; color: #2a44d6; font-size: 14px; font-weight: 600; }
+.erik .open:hover { background: #e6ecff; }
+
+.places { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 14px; border-top: 1px solid var(--border-color, #e2e6e9); border-bottom: 1px solid var(--border-color, #e2e6e9); }
+.places a { display: flex; align-items: center; gap: 14px; padding: 16px 18px; }
+.places a + a { border-left: 1px solid var(--border-color, #e2e6e9); }
+.places a:hover { background: var(--fg-hover-color, #f4f6fb); }
+.places svg { width: 30px; height: 30px; flex: none; fill: none; stroke: #3b5bfd; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.places b { display: block; font-size: 15px; font-weight: 600; }
+.places small { display: block; margin-top: 2px; font-size: 13px; line-height: 1.35; color: var(--text-muted, #64748b); }
+.places small.due { color: var(--text-color, #1f272e); font-weight: 600; }
+
+@media (max-width: 760px) {
+  .talk { gap: 16px; }
+  .robot { width: 76px; }
+  .bubble { padding: 16px 18px 18px; }
+  .hello { font-size: 21px; }
+  .places { grid-template-columns: 1fr; }
+  .places a + a { border-left: 0; border-top: 1px solid var(--border-color, #e2e6e9); }
+}
+@media (prefers-reduced-motion: reduce) { .erik * { transition: none !important; } }

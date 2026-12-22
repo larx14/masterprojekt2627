@@ -143,6 +143,21 @@ def playbook_fit_of(result) -> tuple[str, str]:
     return fit, reason
 
 
+def with_condition_sources(steps: list[dict]) -> list[dict]:
+    """
+    A condition reads the result of its source step, so this step has to run
+    first. If the LLM forgot to list it in depends_on, it is added here: the
+    order is clear, and the whole run failed because of this formal error.
+    """
+    for step in steps:
+        condition = step.get("execution_condition") or {}
+        sources = [c.get("source_step") for c in (condition.get("all") or []) + (condition.get("any") or [])]
+        missing = [s for s in dict.fromkeys(sources) if s and s not in (step.get("depends_on") or [])]
+        if missing:
+            step["depends_on"] = [*(step.get("depends_on") or []), *missing]
+    return steps
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -212,7 +227,8 @@ def planner(state: PlanningState) -> dict:
         return reject(f"The LLM request failed: {type(exc).__name__}: {exc}")
 
     # The complete proposal is kept for traceability.
-    proposed_steps = [{**step.model_dump(), "status": "pending"} for step in result.steps]
+    proposed_steps = with_condition_sources(
+        [{**step.model_dump(), "status": "pending"} for step in result.steps])
     playbook_fit, deviation_reason = playbook_fit_of(result)
 
     if result.abort_reason:

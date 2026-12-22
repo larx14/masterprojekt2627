@@ -269,3 +269,65 @@ def test_cost_falls_back_to_the_recipe(monkeypatch):
     })
     monkeypatch.setattr(ERPNextSource, "_client", staticmethod(lambda: erp))
     assert ERPNextSource().item_costs(["FG-001", "FG-002"]) == {"FG-001": 0.25, "FG-002": 0.3}
+
+
+# ------------------------------------------------------------ stock that can really be used
+
+def test_production_check_counts_only_the_bakehouse(monkeypatch):
+    """Goods in our shops cannot be delivered, materials in production cannot be moved again."""
+    erp = bakery()
+    erp.lists["Bin"] = [
+        {"item_code": "RM-FLOUR", "warehouse": "Raw Materials Store - MP", "actual_qty": 3},
+        {"item_code": "RM-FLOUR", "warehouse": "Bakehouse WIP - MP", "actual_qty": 100},
+        {"item_code": "RM-BUTTER", "warehouse": "Raw Materials Store - MP", "actual_qty": 50},
+        {"item_code": "FG-STOLLEN", "warehouse": "Finished Goods Bakehouse - MP", "actual_qty": 4},
+        {"item_code": "FG-STOLLEN", "warehouse": "Werden Branch - MP", "actual_qty": 20},
+    ]
+    use(monkeypatch, erp)
+    check = business_tools.production_check("FG-STOLLEN", 10)
+    assert check["finished_goods_in_stock"] == 4
+    assert check["needs_production"] is True and check["to_produce"] == 6
+    assert [s["item_code"] for s in check["shortages"]] == ["RM-FLOUR"]
+
+    check = business_tools.production_check("FG-STOLLEN", 4)
+    assert check["needs_production"] is False and check["to_produce"] == 0
+
+
+def test_goods_for_a_branch_are_mapped_from_the_material_request(monkeypatch):
+    calls = []
+
+    def fake_map(method, source_name, mapping_args=None):
+        calls.append((method, source_name, mapping_args))
+        return {"doctype": "Stock Entry", "docstatus": 0, "purpose": "Material Transfer",
+                "items": [{"item_code": "FG-003", "qty": 20}]}
+
+    monkeypatch.setattr(erp_map.client, "map_document", fake_map)
+    args = {"source_doctype": "Material Request", "source_name": "MAT-MR-1", "target_doctype": "Stock Entry",
+            "mapping_args": {}}
+    assert erp_map.run_map_tool("erp_map_document", args)["status"] == "completed"
+    assert calls == [("erpnext.stock.doctype.material_request.material_request.make_stock_entry", "MAT-MR-1", {})]
+    # purpose and quantity are only for a Work Order
+    args["mapping_args"] = {"purpose": "Manufacture", "qty": 5}
+    assert erp_map.run_map_tool("erp_map_document", args)["status"] == "failed"
+
+
+# ------------------------------------------------------------ test run of 22.12.2026
+
+def test_only_the_work_order_of_this_process_is_continued():
+    """The agent booked 20 pretzels on the open Work Order of another customer order."""
+    from Agent.playbooks import get_playbook
+    how = next(s["how"] for s in get_playbook("production")["stages"] if s["id"] == "work_order")
+    assert "Always create a new Work Order" in how and "DOCUMENTS OF THIS PROCESS" in how
+
+
+def test_search_understands_the_operators_of_the_plan_conditions(monkeypatch):
+    """["work_order", "eq", ...] ended the run: ERPNext does not know "eq"."""
+    from Agent.tools import read_tools
+
+    calls = []
+    monkeypatch.setattr(read_tools.client, "get_list", lambda doctype, filters, *rest: calls.append(filters) or [])
+    monkeypatch.setattr(read_tools.client, "get_count", lambda doctype, filters: calls.append(filters) or 0)
+    filters = [["work_order", "eq", "MFG-WO-1"], ["docstatus", "ne", 2], ["qty", ">", 5]]
+    for tool in ("erp_search", "erp_count"):
+        assert read_tools.run_read_tool(tool, {"doctype": "Stock Entry", "filters": filters})["status"] == "completed"
+    assert calls == [[["work_order", "=", "MFG-WO-1"], ["docstatus", "!=", 2], ["qty", ">", 5]]] * 2

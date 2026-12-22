@@ -1,7 +1,9 @@
 # Process playbook: Production (Bäcker Peter, company Masterprojekt)
 #
-# Producing finished goods (e.g. Stollen) from raw materials with a
+# Producing finished goods (e.g. Soft Pretzel) from raw materials with a
 # recipe (BOM) in ERPNext. Same structure as purchase_to_pay.yaml.
+# order_to_cash.yaml and branch_supply.yaml use the stages work_order,
+# material_transfer and manufacture, too ("- use: production").
 #
 # Warehouses checked 14.12. Every finished good needs a submitted default
 # BOM (recipe), check with Tests/manual/check_selling_setup.py.
@@ -9,47 +11,59 @@
 id: production
 name: Production (baking finished goods)
 description: >
-  Producing finished goods from raw materials with the recipe (BOM): check
-  the materials, create the Work Order, move the materials to production
-  and book the finished goods into stock.
+  Producing finished goods from raw materials with the recipe (BOM): create
+  the Work Order, move the materials to production and book the finished
+  goods into stock.
 
-triggers:
-  - produce
-  - production
-  - manufactur
-  - bake
-  - work order
-  - recipe
-  - bom
-  - produzier
-  - produktion
-  - herstell
-  - backen
-  - backt
-  - arbeitsauftrag
-  - fertigungsauftrag
-  - rezept
-  - stückliste
-  - fertigware
+# Which playbook? See purchase_to_pay.yaml (these two are regular expressions:
+# "Stelle 50 Berliner her", "bake" but not "bakery")
+strong_triggers: [mfg-wo, produzier, produktion, production, produce, manufactur,
+                  herstell, 'stell\w* .*\bher\b', backe, backt, 'bak(e|es|ed|ing)\b',
+                  arbeitsauftrag, fertigungsauftrag, work order, rezept, recipe,
+                  stückliste, 'bom\b']
+
+triggers: [fertigware, 'mach\w* .*\bfertig',
+           # finished goods
+           brötchen, brezel, brot, croissant, berliner, baguette, kuchen,
+           apfelkuchen, roll, pretzel, bread, cake]
 
 stages:
   - id: check
-    goal: Know whether the raw materials are there.
-    how: Run erp_production_check (item, qty). If something is missing, report the shortages and propose a purchase (purchase_to_pay); do not start the Work Order unless the employee wants it anyway.
+    goal: Know the recipe and the stock.
+    how: Run erp_production_check (item, qty) first. Missing raw materials are no reason to stop or to ask (see material_transfer).
   - id: work_order
     document: Work Order
     goal: Plan the production.
-    how: Create it (production_item, qty, planned_start_date, wip_warehouse and fg_warehouse from the defaults, sales_order if the production is for a customer order; bom_no is set by the tool), then submit it.
+    how: Create it (production_item - the item_code, e.g. FG-001, never the item name; qty; wip_warehouse and fg_warehouse from the defaults; sales_order if it is for a customer order; planned_start_date; bom_no is set by the tool), then submit it. One Work Order per item. Several items - first all Work Orders, then all material transfers, then the manufacture of all. Always create a new Work Order, also if ERPNext already has open ones for the item (they belong to other orders, never use them). Only a Work Order in DOCUMENTS OF THIS PROCESS is continued instead of creating a second one.
   - id: material_transfer
     document: Stock Entry
     goal: Move the raw materials to production.
     how: erp_map Work Order -> Stock Entry with mapping_args {"purpose":"Material Transfer for Manufacture","qty":<qty>}, then erp_create the prepared Stock Entry, then erp_submit it.
+    waits_for:
+      event: materials_available
+      # The agent checks the stock itself (services/material_supply.py). Enough
+      # raw materials: it goes on at once. Something is missing: it starts its
+      # own purchase process (purchase_to_pay) and goes on when the goods are
+      # booked into stock.
+      source: stock
+      always: true
+      say:
+        de: Sobald das Material im Lager gebucht ist, mache ich automatisch weiter.
+        en: As soon as the materials are booked into stock, I continue by myself.
+      button:
+        de: Bestand prüfen
+        en: Check the stock
+      reply:
+        de: Das Material ist da
+        en: The materials have arrived
   - id: manufacture
     document: Stock Entry
     goal: Book the finished goods into stock (raw materials are consumed).
-    how: erp_map Work Order -> Stock Entry with mapping_args {"purpose":"Manufacture","qty":<produced qty>}, then erp_create the prepared Stock Entry, then erp_submit it.
+    how: erp_map Work Order -> Stock Entry with mapping_args {"purpose":"Manufacture","qty":<produced qty>}, then erp_create the prepared Stock Entry, then erp_submit it. The produced qty is the quantity the employee reports (employee_notes), else the quantity of the Work Order.
     waits_for:
       event: production_finished
+      # Always: nothing is booked as produced before someone reports it
+      always: true
       say:
         de: Sag mir Bescheid, wenn die Produktion fertig ist (und wie viel produziert wurde, falls es weniger war).
         en: Let me know when the production is finished (and how much was produced, if it was less).
@@ -61,10 +75,11 @@ stages:
         en: The production is finished
 
 rules:
-  - Always start with erp_production_check. Plan the stages up to and including the manufacture.
+  - Plan all stages up to and including the manufacture in one plan.
+  - Do not plan any waiting and no purchase of raw materials. Before the material transfer the agent checks the stock itself; if raw materials are missing, it starts its own purchase process for them and continues when they have arrived. Before the manufacture it pauses until the production is reported as finished.
   - The two Stock Entries are both Stock Entry documents; plan each as erp_map -> erp_create -> erp_submit with the stage id (material_transfer, manufacture).
-  - Produce only what is needed (open sales orders, safety stock) unless the employee names a quantity.
-  - If raw materials are missing, it is an exception: report it and propose buying them; the purchase itself is a separate purchase_to_pay process.
+  - Produce the quantity the employee names, else only what is needed (open sales orders, safety stock).
+  - If the employee reports a finished production ("MFG-WO-2026-00052 ist fertig"), plan only the manufacture of this Work Order.
 
 lookups:
   - The recipe: erp_production_check gives the BOM, the materials needed and the shortages. A BOM can be read with erp_get BOM.
@@ -84,4 +99,3 @@ choices:
 
 ask_employee:
   - the item and the quantity, if they are not clear
-  - whether to produce although raw materials are missing

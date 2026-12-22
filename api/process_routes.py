@@ -73,7 +73,7 @@ def get_all_activity():
     from services.agent_service import AgentService
 
     try:
-        ids = [str(row[0]) for row in ProcessService.get_all_processes()]
+        ids = ProcessService.get_process_ids()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Processes could not be loaded: {e}")
 

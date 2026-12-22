@@ -106,7 +106,7 @@ def test_process_list_states(monkeypatch):
     from services.process_service import ProcessService
 
     ids = ["a1", "b2", "c3", "d4"]
-    monkeypatch.setattr(ProcessService, "get_all_processes", staticmethod(lambda: [(i,) for i in ids]))
+    monkeypatch.setattr(ProcessService, "get_process_ids", staticmethod(lambda: ids))
     ActivityService.start("a1")
     ActivityService.finish("b2", {"kind": "event", "auto": "email", "actions": [{}]})
     ActivityService.finish("c3", {"kind": "approval", "actions": []})

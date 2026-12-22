@@ -45,13 +45,16 @@ def get_business_tool_specs() -> list[dict]:
                 "many can be produced with today's stock (max_producible). item: the item code "
                 "(e.g. 'FG-STOLLEN') or a word of the item name. qty: the quantity to produce "
                 "in the item's stock unit. Use it before a Work Order, before confirming a sales "
-                "order and to know what to buy."
+                "order and to know what to buy. For goods that are needed (sales order, branch): "
+                "needs_production is true if the finished goods in stock in the bakehouse "
+                "(finished_goods_in_stock) do not cover qty, to_produce is the missing quantity."
             ),
             "risk": "read",
             "parameters": {"item": "str", "qty": "float"},
             "result_fields": {**ENVELOPE, "producible": "bool", "max_producible": "float",
                               "shortages": "list", "bom": "str", "item_name": "str",
-                              "finished_goods_in_stock": "float", "qty": "float"},
+                              "finished_goods_in_stock": "float", "qty": "float",
+                              "needs_production": "bool", "to_produce": "float"},
         },
         {
             "name": "erp_situation_report",
@@ -184,14 +187,17 @@ def _default_bom(item: dict[str, Any]) -> str:
     return rows[0]["name"]
 
 
-def _stock(item_codes: list[str]) -> dict[str, dict[str, float]]:
-    """Stock over all warehouses: {item_code: {actual, projected, reserved, ordered}}."""
+def _stock(item_codes: list[str], warehouse: str | None = None) -> dict[str, dict[str, float]]:
+    """Stock over all warehouses (or in one): {item_code: {actual, projected, reserved, ordered}}."""
     if not item_codes:
         return {}
     rows = client.get_list("Bin", [["item_code", "in", item_codes]],
-                           ["item_code", "actual_qty", "projected_qty", "reserved_qty", "ordered_qty"], LIMIT)
+                           ["item_code", "warehouse", "actual_qty", "projected_qty", "reserved_qty", "ordered_qty"],
+                           LIMIT)
     stock = {code: {"actual": 0.0, "projected": 0.0, "reserved": 0.0, "ordered": 0.0} for code in item_codes}
     for row in rows:
+        if warehouse and row.get("warehouse") not in (None, warehouse):
+            continue
         entry = stock.setdefault(row["item_code"], {"actual": 0.0, "projected": 0.0, "reserved": 0.0, "ordered": 0.0})
         entry["actual"] += _num(row.get("actual_qty"))
         entry["projected"] += _num(row.get("projected_qty"))
@@ -212,7 +218,12 @@ def production_check(item: str, qty: float) -> dict[str, Any]:
     materials = [row for row in bom.get("items") or [] if row.get("item_code")]
     if not materials:
         raise ValueError(f"BOM {bom_name} has no raw materials.")
-    stock = _stock(sorted({row["item_code"] for row in materials} | {product["name"]}))
+    # Only what the production and the delivery can take: raw materials in the
+    # store, finished goods in the bakehouse (not the goods in our shops).
+    from Agent.playbooks import get_playbook, playbook_defaults
+    warehouses = playbook_defaults(get_playbook("production"))
+    stock = _stock(sorted({row["item_code"] for row in materials}), warehouses.get("source_warehouse"))
+    finished = _stock([product["name"]], warehouses.get("fg_warehouse")).get(product["name"], {}).get("actual", 0.0)
 
     data, shortages, max_producible = [], [], None
     for row in materials:
@@ -239,7 +250,8 @@ def production_check(item: str, qty: float) -> dict[str, Any]:
         "bom": bom_name, "producible": not shortages,
         "max_producible": float(int(max_producible or 0)),
         "shortages": shortages,
-        "finished_goods_in_stock": round(stock.get(product["name"], {}).get("actual", 0.0), 3),
+        "finished_goods_in_stock": round(finished, 3),
+        "needs_production": finished < qty, "to_produce": round(max(0.0, qty - max(0.0, finished)), 3),
         "item_name": product.get("item_name"), "qty": qty,
     }
 

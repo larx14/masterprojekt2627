@@ -111,12 +111,14 @@ def _run_jobs() -> dict:
     results = agenda.run_due()
 
     # Messages that waited (process was busy): order portal and warehouse.
+    # Productions that waited for raw materials which are in stock now.
     # Each part on its own: a missing table (SQL not run yet) only stops that
     # part, with its name.
-    from services import portal_service, warehouse_service
+    from services import material_supply, portal_service, warehouse_service
     for name, job in (("portal orders", portal_service.deliver_pending),
                       ("portal reports", portal_service.deliver_pending_reports),
-                      ("warehouse", warehouse_service.deliver_pending)):
+                      ("warehouse", warehouse_service.deliver_pending),
+                      ("materials", material_supply.continue_waiting)):
         try:
             job()
         except Exception as exc:

@@ -6,7 +6,7 @@ Prüft mit echten API-Aufrufen (kostet ein paar Cent-Bruchteile):
 1. Ist der API-Schlüssel da und nimmt die API den Modellnamen an?
 2. Wird die Temperatur angenommen (einmal niedrig, einmal hoch)?
 3. Kommt die strukturierte Antwort (PreparedAction) als gültiges JSON an,
-   so wie im Action Preparer?
+   so wie im Action Preparer, und sind die Artikelzeilen (items) echte Objekte?
 4. Welches Modell antwortet laut API wirklich, und wie viele Tokens?
 
 Start (im Projektordner, mit aktivierter .venv):
@@ -35,9 +35,10 @@ from langchain_core.output_parsers import PydanticOutputParser  # noqa: E402
 
 import config.load_variables  # noqa: E402,F401  (.env laden)
 from Agent.models import PreparedAction  # noqa: E402
+from Agent.nodes.action_preparer_node import malformed_rows  # noqa: E402
 from Governance.config import get_config  # noqa: E402
 from Governance.sampling import model_spec  # noqa: E402
-from config.llm_connection import get_chat_model, get_deepseek, structured_method  # noqa: E402
+from config.llm_connection import get_chat_model, get_deepseek, structured_client  # noqa: E402
 
 
 PROMPT = """You prepare one ERPNext tool call for a bakery.
@@ -53,7 +54,15 @@ def _client(name, spec, temperature):
         llm = get_deepseek(temperature=temperature, thinking=bool(spec.get("thinking")))
     else:
         llm = get_chat_model(spec, temperature)
-    return llm.with_structured_output(PreparedAction, method=structured_method(spec), include_raw=True)
+    return structured_client(llm, PreparedAction, spec)
+
+
+def row_errors(args: dict) -> list[str]:
+    """The Material Request of the test prompt needs at least one proper item row."""
+    data = args.get("data")
+    if not isinstance(data, dict) or not data.get("items"):
+        return ["Die Artikelzeilen (data.items) fehlen."]
+    return malformed_rows(args)
 
 
 def check(name: str, temperatures: list[float | None], reasoning: str | None = None,
@@ -119,7 +128,11 @@ def check(name: str, temperatures: list[float | None], reasoning: str | None = N
             content = getattr(raw, "content", None)
             print(f"Rohantwort (Anfang): {str(content)[:600]}")
         else:
-            print(f"OK: tool={parsed.tool}, confidence={parsed.confidence}")
+            problems = row_errors(parsed.args)
+            if problems:
+                all_ok = False
+                print(f"FEHLER: {' '.join(problems)}")
+            print(f"{'Antwort' if problems else 'OK'}: tool={parsed.tool}, confidence={parsed.confidence}")
             print(f"args={parsed.args}")
             if parsed.missing_info:
                 print(f"missing_info={parsed.missing_info}")

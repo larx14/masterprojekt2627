@@ -15,7 +15,7 @@ from langchain_core.runnables import RunnableConfig
 from Governance import decision_log, rule_context
 from Governance.confidence import score
 from Governance.config import get_config
-from Governance.fingerprint import INVALID, MISSING, find_reference, fingerprint
+from Governance.fingerprint import INVALID, MISSING, current_dependencies, find_reference, fingerprint
 from Governance.sampling import (
     distribution_by_model, sampling_mode, temperature_mode, votes_by_model, votes_by_temperature,
 )
@@ -49,7 +49,7 @@ def _mapped_reference(state: dict[str, Any], candidates: list[dict[str, Any]]) -
         ((c.get("args") or {}).get("doctype") for c in candidates if isinstance(c.get("args"), dict)),
         None,
     )
-    return find_reference(state.get("step_results"), doctype)
+    return find_reference(state.get("step_results"), doctype, current_dependencies(state))
 
 
 def _now() -> str:

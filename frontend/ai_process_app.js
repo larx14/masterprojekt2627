@@ -55,7 +55,8 @@
     LOG_POLL_MS: 4000,               // Logging-Panel: Aktualisierung, solange es offen ist
     WAIT_POLL_MS: 5000,              // Agent wartet auf eine E-Mail (Rechnung): so oft nachsehen
     UNREAD_POLL_MS: 15000,
-    LIST_STATE_POLL_MS: 8000,        // Prozessliste: arbeitet / wartet (Spinner, Uhr)
+    LIST_STATE_POLL_MS: 2000,        // Prozessliste: arbeitet / wartet (Spinner, Uhr), neue Prozesse
+    NEW_PROCESS_CARD_MS: 30000,      // Karte "Erik hat einen Prozess gestartet" bleibt so lange stehen
     DASHBOARD_POLL_MS: 30000,        // Dashboard: Aktualisierung, solange es offen ist
     MAX_RECORDING_SEC: 120,
     SPEECH_LANG: "de-DE",
@@ -613,6 +614,7 @@
 
       if (changed) renderProcesses();
       if (finished) checkUnread();
+      await addNewProcesses(states);
     } catch (error) {
       // Backend kurz nicht erreichbar: beim nächsten Mal wieder
     } finally {
@@ -648,6 +650,70 @@
   // PROZESSE LADEN
   // =====================================================
 
+  function toProcess(process) {
+    return {
+      id: String(process.id),
+      name: process.name,
+      description: process.description,
+      status: normalizeStatus(process.status),
+      autonomy_level: process.autonomy_level || "L1",
+      origin: process.origin || "unknown",
+      started_by: process.started_by || "unknown",
+      created_at: process.created_at
+    };
+  }
+
+  // ---------- Neue Prozesse ohne Neuladen der Seite ----------
+  // Der Agent startet selbst Prozesse (z. B. Einkauf fehlender Rohstoffe),
+  // ebenso Bestellportal und E-Mail. /processes/activity nennt alle Prozesse:
+  // Unbekannte kommen in die Liste, dazu erscheint eine Karte zum Öffnen.
+
+  async function addNewProcesses(states) {
+    const isKnown = id => processes.some(p => p.id === id);
+    if (Object.keys(states || {}).every(isKnown)) return;
+
+    const data = await apiRequest("/processes");
+    const fresh = (data || []).map(toProcess).filter(p => !isKnown(p.id));
+    if (!fresh.length) return;
+
+    fresh.forEach(p => (seenCounts[p.id] = 0));        // alle Nachrichten sind neu (rote Zahl)
+    processes = [...fresh, ...processes];
+    renderProcesses();
+    checkUnread();
+    fresh.filter(p => p.started_by === "agent" || p.started_by === "request").forEach(showNewProcess);
+  }
+
+  function showNewProcess(process) {
+    let stack = root.querySelector("#newProcessCards");
+    if (!stack) {
+      stack = el("div");
+      stack.id = "newProcessCards";
+      stack.setAttribute("role", "status");
+      stack.style.cssText = "position:absolute; top:96px; right:20px; z-index:20; display:flex; flex-direction:column; gap:10px; width:320px; max-width:80%;";
+      root.appendChild(stack);
+    }
+
+    const started = startedInfo(process);
+    const card = el("div");
+    card.style.cssText = "padding:14px 16px; border-radius:14px; background:#fff; border:1px solid #c7d2fe; box-shadow:0 12px 32px rgba(15,23,42,.18); animation:aip-in .25s ease;";
+    const head = el("div", null, `${started.emoji} ${process.started_by === "agent" ? CONFIG.AGENT_NAME + " hat einen Prozess gestartet" : "Neue Anfrage"}`);
+    head.style.cssText = "font-size:12px; color:#64748b;";
+    const name = el("div", null, process.name);
+    name.style.cssText = "margin:4px 0 10px; font-size:15px; font-weight:600; color:#0f172a;";
+
+    const close = () => { clearTimeout(timer); card.remove(); };
+    const open = button("", "Öffnen");
+    open.style.cssText = "padding:7px 14px; border:0; border-radius:9px; background:#3b5bfd; color:#fff; font-weight:600; cursor:pointer;";
+    open.addEventListener("click", () => { close(); selectProcess(process.id); });
+    const later = button("", "Später");
+    later.style.cssText = "padding:7px 14px; margin-left:8px; border:0; border-radius:9px; background:#f1f5f9; color:#334155; cursor:pointer;";
+    later.addEventListener("click", close);
+
+    card.append(head, name, open, later);
+    stack.appendChild(card);
+    const timer = setTimeout(close, CONFIG.NEW_PROCESS_CARD_MS);
+  }
+
   async function loadProcesses() {
 
     activeList.textContent = "Lade Prozesse …";
@@ -657,16 +723,7 @@
 
       const data = await apiRequest("/processes");
 
-      processes = (data || []).map(process => ({
-        id: String(process.id),
-        name: process.name,
-        description: process.description,
-        status: normalizeStatus(process.status),
-        autonomy_level: process.autonomy_level || "L1",
-        origin: process.origin || "unknown",
-        started_by: process.started_by || "unknown",
-        created_at: process.created_at
-      }));
+      processes = (data || []).map(toProcess);
 
       renderProcesses();
 
@@ -1721,6 +1778,7 @@
           setChatLocked(false);
           // Agent wartet auf Ware / Rechnung -> Buttons "Ware ist da" / "Abbrechen"
           renderQuickReplies(activity && activity.waiting);
+          pollListStates();             // hat der Lauf selbst einen Prozess gestartet?
           if (!logPanel.hidden) loadLog();
           if (call.active) callMaybeListen();
           else input.focus();

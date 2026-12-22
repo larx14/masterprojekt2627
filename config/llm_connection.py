@@ -29,6 +29,9 @@ temperature without an error.
 import os
 from typing import Any
 
+from langchain_core.exceptions import OutputParserException
+from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.runnables import RunnableLambda
 from langchain_deepseek import ChatDeepSeek
 
 from config.load_variables import DEEPSEEK_API_KEY
@@ -39,13 +42,17 @@ from config.load_variables import DEEPSEEK_API_KEY
 MODEL = "deepseek-flash"
 
 # Structured output per provider: JSON mode where the API supports it,
-# otherwise tool calling (Anthropic has no JSON mode).
+# otherwise tool calling (Anthropic has no JSON mode). "json_text": JSON mode
+# without a schema in the request (the schema is in the prompt). Gemini needs
+# it: PreparedAction.args is a free object, and with "json_schema" Gemini
+# returns item rows as text (["item_code: RM-001", "qty: 50"]), with
+# "function_calling" it leaves them out (test 22.12.2026).
 STRUCTURED_METHOD = {
     "deepseek": "json_mode",
     "openai": "json_mode",
     "openai_compatible": "json_mode",
     "anthropic": "function_calling",
-    "google": "json_schema",
+    "google": "json_text",
 }
 
 
@@ -124,6 +131,27 @@ def get_chat_model(spec: dict[str, Any], temperature: float | None = 0):
 
 def structured_method(spec: dict[str, Any]) -> str:
     return spec.get("structured_method") or STRUCTURED_METHOD.get(spec.get("provider"), "json_mode")
+
+
+def structured_client(llm, schema, spec: dict[str, Any]):
+    """
+    The model with structured output (Pydantic class schema). Every method
+    answers like include_raw=True: {"raw", "parsed", "parsing_error"}.
+    """
+
+    method = structured_method(spec)
+    if method != "json_text":
+        return llm.with_structured_output(schema, method=method, include_raw=True)
+
+    parser = PydanticOutputParser(pydantic_object=schema)
+
+    def parse(raw):
+        try:
+            return {"raw": raw, "parsed": parser.invoke(raw), "parsing_error": None}
+        except OutputParserException as exc:
+            return {"raw": raw, "parsed": None, "parsing_error": exc}
+
+    return llm.bind(response_mime_type="application/json") | RunnableLambda(parse)
 
 
 class LazyLLM:

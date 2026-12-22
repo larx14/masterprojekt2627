@@ -44,12 +44,9 @@ sampling:
   mode: single #Single oder Ensemble
   single_model: deepseek
   # deepseek zuerst: lesende Schritte (1 Sample) nutzen immer das erste Modell.
-  # gemini vorübergehend nicht dabei (18.12.2026): Google lehnt den neuen
-  # AI-Studio-Schlüssel ("AQ.") auf allen Wegen ab (401 ACCESS_TOKEN_TYPE_UNSUPPORTED),
-  # bekanntes Problem bei Google. Sobald der Live-Check klappt
-  # (python -m Tests.manual.live_model_check gemini default), wieder anhängen:
-  # ensemble: [deepseek, openai, anthropic, mistral, gemini]
-  ensemble: [deepseek, openai, anthropic, mistral]
+  # gemini ist seit 22.12.2026 wieder dabei. Kommt 401 ACCESS_TOKEN_TYPE_UNSUPPORTED:
+  # in Google AI Studio ein neues Projekt mit neuem Schlüssel anlegen (GEMINI_API_KEY).
+  ensemble: [deepseek, openai, anthropic, mistral, gemini]
 
 # Modellkatalog (Namen werden oben in sampling verwendet). API-Schlüssel
 # kommen aus der .env (api_key_env). Modellnamen bei Bedarf anpassen.
@@ -154,6 +151,8 @@ ignore_fields:
   - plc_conversion_rate
   - price_list_currency
   - buying_price_list
+  - selling_price_list
+  - order_type
   - stock_uom
   - expense_account
   - cost_center

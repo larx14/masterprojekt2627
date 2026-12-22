@@ -154,6 +154,44 @@ def _is_write_step(state: PlanningState, step: dict[str, Any]) -> bool:
     return bool(spec) and spec.get("risk") not in (None, "read")
 
 
+def _before(plan: list[dict[str, Any]], step: dict[str, Any]) -> set[str]:
+    """The IDs of all steps this step depends on, directly or through other steps."""
+    by_id = {s["id"]: s for s in plan}
+    found, todo = set(), list(step.get("depends_on") or [])
+    while todo:
+        step_id = todo.pop()
+        if step_id not in found:
+            found.add(step_id)
+            todo += (by_id.get(step_id) or {}).get("depends_on") or []
+    return found
+
+
+def document_was_skipped(
+    plan: list[dict[str, Any]],
+    step: dict[str, Any],
+    step_results: dict[str, Any]
+) -> bool:
+    """
+    True if the document this step works on was not written because its
+    steps were skipped: nothing to submit without the create step, nothing
+    to create without the mapping, no Stock Entry without the Work Order.
+    The Planner often sets the condition only on the first step of such a
+    chain ("only if the goods have to be produced").
+    """
+
+    def is_work_order(s: dict[str, Any]) -> bool:
+        return "work order" in (s.get("description") or "").lower()
+
+    if step.get("tool") == "erp_map_document":
+        before = _before(plan, step) if is_work_order(step) else set()
+        source = [s["id"] for s in plan if s["id"] in before and s.get("tool") == "erp_create" and is_work_order(s)]
+    else:
+        source_tool = {"erp_submit": "erp_create", "erp_create": "erp_map_document"}.get(step.get("tool"))
+        source = [s["id"] for s in plan if s.get("tool") == source_tool and s["id"] in (step.get("depends_on") or [])]
+
+    return bool(source) and all((step_results.get(i) or {}).get("status") == "skipped" for i in source)
+
+
 def condition_evaluator(state: PlanningState) -> dict:
     """
     Determine whether the current plan step should
@@ -230,6 +268,13 @@ def condition_evaluator(state: PlanningState) -> dict:
                 f"Dependency '{dependency}' is not resolved.",
                 step_id
             )
+
+    if not step.get("execution_condition") and document_was_skipped(plan, step, step_results):
+        return outcome(
+            "false",
+            "The step that provides the document was skipped.",
+            step_id
+        )
 
     result = evaluate_execution_condition(
         step.get("execution_condition"),

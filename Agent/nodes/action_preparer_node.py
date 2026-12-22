@@ -18,7 +18,7 @@ from langchain_core.output_parsers import PydanticOutputParser
 from Agent.models import PreparedAction
 from Agent.state import PlanningState
 from config import clock
-from config.llm_connection import MODEL, get_chat_model, get_deepseek, structured_method
+from config.llm_connection import MODEL, get_chat_model, get_deepseek, structured_client
 
 from Agent.context import format_documents, format_facts
 from Agent.employee_choices import apply_choices, choices_for_step, choices_from_candidates
@@ -182,7 +182,29 @@ def validate_arguments(
                 f"Argument '{name}' must be of type '{type_name}'."
             )
 
+    errors.extend(malformed_rows(args))
     return errors
+
+
+def malformed_rows(args: dict[str, Any]) -> list[str]:
+    """
+    Child tables of an ERPNext document (e.g. items) must be lists of
+    objects. Some models return the row as text (["item_code: RM-001",
+    "qty: 50"]); such a sample must not count as a valid vote.
+    """
+
+    errors = []
+    for name in ("data", "changes"):          # erp_create, erp_update
+        document = args.get(name)
+        if not isinstance(document, dict):
+            continue
+        for field, rows in document.items():
+            if field == "items" and not isinstance(rows, list) or (
+                isinstance(rows, list) and not all(isinstance(row, dict) for row in rows)
+            ):
+                errors.append(f"'{field}' in '{name}' must be a list of objects.")
+    return errors
+
 
 def invalid_candidate(
     tool_name: str,
@@ -282,7 +304,7 @@ def _structured(model_name: str, temperature: float | None, cfg: dict[str, Any])
         llm = get_deepseek(temperature=temperature)      # the default (mocked in tests)
     else:
         llm = get_chat_model(spec, temperature)
-    return llm.with_structured_output(PreparedAction, method=structured_method(spec), include_raw=True)
+    return structured_client(llm, PreparedAction, spec)
 
 
 def _sample(models: list[str], prompt: str, temperatures: list[float | None] | float | None,

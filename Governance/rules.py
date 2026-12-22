@@ -338,7 +338,9 @@ def rule_liquidity_reserve(action, risk, facts, cfg):
     if doctype not in ("Purchase Order", "Payment Entry"):
         return None
 
-    if doctype == "Payment Entry" and risk != "payment":
+    if doctype == "Payment Entry" and (
+        risk != "payment" or args.get("payment_type") == "Receive"
+    ):
         return None
 
     finance = cfg.get("finance") or {}
@@ -537,6 +539,10 @@ def rule_max_stock_coverage(action, risk, facts, cfg):
     for item in args.get("items") or []:
 
         item_code = item.get("item_code")
+
+        # Items without a configured maximum are not limited.
+        if item_code not in limits:
+            continue
 
         maximum = _decimal(limits.get(item_code))
         coverage = _decimal(
@@ -1070,7 +1076,7 @@ def describe_hits(
                         f"number of packages ({size:g} per package)."
                     )
 
-        elif hit == "rule_data_unavailable":
+        elif hit in ("rule_data_unavailable", "business_rule_data_unavailable"):
             error = facts.get("rule_data_error") or "unknown error"
             details.append(f"The data for the rule checks could not be loaded from ERPNext "
                            f"({error}), so a human has to check.")

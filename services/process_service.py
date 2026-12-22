@@ -136,6 +136,12 @@ class ProcessService:
         )
 
     @staticmethod
+    def get_process_ids() -> list[str]:
+        """IDs of all processes, newest first (asked every 2 s by the chat page, so only the IDs)."""
+        rows = db.execute("SELECT id FROM public.process_list ORDER BY created_at DESC") or []
+        return [str(row[0]) for row in rows]
+
+    @staticmethod
     def get_process(process_id):
         """Lädt einen einzelnen Prozess."""
 
@@ -277,6 +283,37 @@ class ProcessService:
         return GoalProcessClaim(
             process_id=existing,
             created=False,
+        )
+
+    @staticmethod
+    def open_goals(prefix: str) -> list[str]:
+        """Processes of the unresolved goals whose key starts with prefix."""
+
+        rows = db.execute(
+            """
+            SELECT id
+            FROM public.process_list
+            WHERE starts_with(goal_key, %s)
+            AND goal_resolved_at IS NULL
+            """,
+            (prefix,),
+        )
+
+        return [str(row[0]) for row in rows or []]
+
+    @staticmethod
+    def close_goals(prefix: str) -> None:
+        """The goals whose key starts with prefix are reached (the processes
+        go on, e.g. a purchase whose goods have arrived up to the payment)."""
+
+        db.execute(
+            """
+            UPDATE public.process_list
+            SET goal_resolved_at = NOW()
+            WHERE starts_with(goal_key, %s)
+            AND goal_resolved_at IS NULL
+            """,
+            (prefix,),
         )
 
     @staticmethod

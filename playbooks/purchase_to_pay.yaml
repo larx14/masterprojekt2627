@@ -6,7 +6,7 @@
 # which prepared action runs without approval.
 #
 # Who reads what (Agent/playbooks.py):
-# - Planner, Replanner, Responder: everything except triggers and choices
+# - Planner, Replanner, Responder: everything except triggers, events and choices
 # - Action Preparer: defaults and choices
 # - Event wait node: waits_for of the stages
 
@@ -16,45 +16,30 @@ description: >
   Buying raw materials and packaging for the bakery, from the internal
   need of the bakehouse to the payment of the supplier.
 
-# Used when no playbook matches the message (it is the only process of
-# the bakery). Pure questions (e.g. "list all suppliers") still work: the
-# planner ignores the playbook for them.
+# Used when no playbook matches the message. Pure questions (e.g. "list all
+# suppliers") still work: the planner ignores the playbook for them.
 default: true
 
-triggers:
-  - lieferant
-  - teillieferung
-  - lieferverzug
-  # Words in the process name or description, the current message or the
-  # chat history (a trigger also matches longer words: "bestell" ->
-  # "bestellen"). Only used for the selection, not sent to the LLM.
-  - purchase
-  - procure
-  - buy
-  - order
-  - need
-  - supplier
-  - material request
-  - goods
-  - arrived
-  - deliver
-  - receipt
-  - received
-  - invoice
-  - pay
-  - einkauf
-  - kauf
-  - beschaff
-  - bestell
-  - brauch
-  - bedarf
-  - liefer
-  - angekommen
-  - erhalten
-  - wareneingang
-  - rechnung
-  - bezahl
-  - zahlung
+# --- Which playbook? (Agent/playbooks.py, not sent to the LLM) ---
+# Events that belong to this process, whatever the message says
+events: [materials_missing, goal_deviation, goods_received,
+         supplier_partial_delivery, supplier_delivery_delay, supplier_problem]
+
+# Words that name this process clearly count 3 points, words that only hint
+# at it 1 point. A word also matches longer ones ("bestell" -> "bestellen").
+strong_triggers: [pur-ord, mat-mr, mat-pre, acc-pinv, lieferant, supplier,
+                  einkauf, purchase, procure, beschaff, wareneingang,
+                  teillieferung, lieferverzug, rohstoff, raw material,
+                  materialanforderung, material request]
+
+triggers: [buy, order, need, goods, arrived, deliver, receipt, received,
+           invoice, pay, kauf, bestell, brauch, bedarf, liefer, angekommen,
+           erhalten, rechnung, bezahl, zahlung,
+           # raw materials and their units
+           '\d+ ?kg', mehl, weizenmehl, roggenmehl, dinkelmehl, hefe, salz,
+           zucker, butter, milch, eier, sonnenblumenkerne, sesam, schokolade,
+           äpfel, lauge, tüten, flour, yeast, salt, sugar, milk, eggs, seeds,
+           apples, bags]
 
 stages:
   - id: demand

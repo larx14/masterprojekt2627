@@ -27,7 +27,7 @@ from langgraph.types import interrupt
 from Governance import decision_log
 from Governance.chat_format import collect_names, collect_suggestions
 from Governance.config import get_config
-from Governance.fingerprint import find_reference
+from Governance.fingerprint import current_dependencies, find_reference
 from Governance.labels import label_review, same_as_proposal, winner_key
 from Governance.rules import has_blocking_rule_hit
 
@@ -84,7 +84,8 @@ def human_review(state: dict[str, Any]) -> dict:
 
     # ERPNext draft of this document (if it was prepared with erp_map)
     reference = find_reference(
-        state.get("step_results"), ((proposal or {}).get("args") or {}).get("doctype")
+        state.get("step_results"), ((proposal or {}).get("args") or {}).get("doctype"),
+        current_dependencies(state),
     )
 
     payload = {

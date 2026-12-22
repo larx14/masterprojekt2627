@@ -111,3 +111,13 @@ def test_existing_customer_skips_creation():
 if __name__ == "__main__":
     test_existing_customer_skips_creation()
     print("CONDITIONAL ROUTING TEST PASSED")
+
+
+def test_missing_dependency_of_a_condition_is_added():
+    from Agent.nodes.planner_node import with_condition_sources
+    condition = {"all": [{"source_step": "check", "field": "needs_production", "operator": "eq", "value": True}],
+                 "any": []}
+    steps = [{"id": "check", "depends_on": [], "execution_condition": None},
+             {"id": "wo", "depends_on": ["so"], "execution_condition": condition},
+             {"id": "se", "depends_on": ["check"], "execution_condition": condition}]
+    assert [s["depends_on"] for s in with_condition_sources(steps)] == [[], ["so", "check"], ["check"]]
