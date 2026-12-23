@@ -32,6 +32,7 @@ from typing import Any
 from Agent.playbooks import get_playbook, playbook_defaults
 from Agent.tools import erpnext_client as client
 from Agent.waiting import register_event_source
+from Governance.scenario import with_scenario
 from autonomy import kill_switch
 from services.activity_service import ActivityService
 
@@ -225,7 +226,8 @@ def _purchase(state: dict[str, Any], work_orders: list[str], group: dict[str, An
     from services.process_service import ProcessService
 
     process_id, supplier, lines = state["process_id"], group["supplier"], group["lines"]
-    name = f"Einkauf: {', '.join(l['item_name'] for l in lines)}"[:80]
+    # In a test run (T01 ...) the purchase belongs to the same test case
+    name = with_scenario(state.get("scenario_id"), f"Einkauf: {', '.join(l['item_name'] for l in lines)}")[:80]
     parent = (state.get("process_context") or {}).get("name") or process_id
     goal_key = f"{_goal_prefix(process_id)}{supplier or '-'}"[:500]
 

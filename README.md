@@ -222,6 +222,14 @@ Nachsampeln setzt die Reihenfolge fort. Fingerprint, Konfidenz, Gate und
 Schwellen bleiben gleich. Fehlt ein API-Schlüssel, zählen nur die Samples
 dieses Modells als ungültig.
 
+**Buchen ohne Modell** (`submit_from_draft: true`, `Governance/booking.py`): Bucht `erp_submit`
+einen Entwurf aus demselben Lauf, wird kein Modell gefragt. Es zählt die Konfidenz des
+Entwurfs (nach `erp_update` der niedrigere Wert): auf L2 ab 0,8 automatisch, darunter mit
+Freigabe. Hat ein Mensch den Entwurf freigegeben, gilt das auch fürs Buchen, außer bei
+Zahlungen. Alle Regeln werden beim Buchen weiter geprüft. Im Decision Log steht bei solchen
+Buchungen `n_samples` 0 und keine Konfidenz, der Wert des Entwurfs steht in `reason`; in der
+Kalibrierungskurve kommen sie nicht vor. Mit `false` wird wie früher gesampelt.
+
 Einrichtung für `ensemble`: `sql/005_decision_log_sampling.sql` ausführen,
 `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` in die `.env`, Modellnamen im
 Katalog prüfen. Das Decision Log speichert `sampling_mode` und pro Modell,
@@ -230,6 +238,80 @@ gestimmt haben (`sample_models`).
 
 Vergleich: `python -m Governance.report --mode single` bzw. `--mode ensemble`
 (ebenso `Governance.plot` und `Governance.label_tool`).
+
+Kalibrierungskurve als PNG in `reports/`: `python -m Governance.plot` (gesamt),
+`python -m Governance.plot --by risk` (eine Kurve pro Risikoklasse mit L2-Schwelle).
+
+## Testfälle
+
+Der Prozessname beginnt mit der Nummer des Testfalls, z. B. `T01 Filiale Werden`. Mehr ist
+nicht nötig: Die Nummer steht dann als `scenario_id` in jeder Entscheidung im Decision Log.
+Einkäufe, die der Agent dafür selbst startet, heißen `T01 Einkauf: …` und zählen mit
+(`Governance/scenario.py`). `P01`, `P02` … gehen genauso (Simulation).
+
+- Der Agent bekommt den Namen ohne die Nummer. Den Rest des Namens und die Beschreibung liest
+  er mit: also neutral benennen („T21 Einkauf“, nicht „T21 Menge fehlt“).
+- Bestellportal, E-Mail und proaktiver Agent vergeben den Namen selbst. Dann nach dem Lauf
+  zuordnen (zeigt die Prozesse und fragt nach):
+  `python -m Governance.scenario T05 --process "Portal-Bestellung: Lake"`
+- Auswerten: `python -m Governance.report --scenario T01`, alle Testfälle mit `--scenario T`
+  (ebenso `Governance.plot` und `Governance.label_tool`).
+- Im Dashboard: oben „Daten“ auf „Nur Testfälle“ stellen, dann zählen Kennzahlen, Kurve und
+  Correction Rate nur die Prozesse `T01`, `T02` …
+- Testprozesse nicht löschen: Ihre Entscheidungen würden aus dem Decision Log mit gelöscht.
+
+## Freigaben und Correction Rate
+
+| Antwort | Bedeutung | Was passiert | Korrektur? |
+|---|---|---|---|
+| **Approve** („ja“, „freigeben“) | Der Vorschlag stimmt | wird ausgeführt | nein |
+| Nummer einer anderen Option | Eine andere Variante stimmt | diese wird ausgeführt | ja |
+| **Change** („change: 50 Kg“, „ändern: …“, „ändere die Menge auf 50 Kg“) | Der Inhalt ist falsch | Der Agent bereitet den Schritt neu vor und legt ihn auf jeder Stufe noch einmal vor | ja |
+| **Reject** („nein“, „ablehnen“) | Der Schritt ist falsch oder unnötig | nichts wird ausgeführt, der Lauf endet | ja |
+| **Cancel** („abbrechen“) | Nur aufhören, kein Urteil | nichts wird ausgeführt, der Lauf endet | zählt nicht |
+
+- Gemischte Antworten („ja, aber 50 kg“, „50 kg statt 25“) geben nichts frei, der Agent fragt nach.
+- Beim reinen Buchen, Stornieren, Löschen und Mailversand gibt es kein Change: Da steht nur
+  ein fertiger Beleg. Stimmt etwas nicht: Reject und danach sagen, was anders sein soll.
+- Rechnung passt nicht zur Bestellung: Reject (oder Cancel) bucht nichts, der Agent wartet auf
+  eine korrigierte Rechnung. Das zählt nicht als Korrektur, der Fehler liegt beim Lieferanten.
+
+`python -m Governance.report --scenario T` zeigt unter KORREKTUREN:
+
+- **Correction Rate** = korrigierte / beurteilte Vorschläge. Auf L2 und L3 sieht der Mensch nur
+  die unsicheren Fälle und Regelverstöße. Eine höhere Rate heißt dort nicht, dass der Agent
+  schlechter ist.
+- **Korrekturbedarf** = (korrigierte + autonom falsche) / alle beurteilten Vorschläge. Damit
+  vergleicht ihr die Stufen. Braucht die Labels der autonomen Aktionen (nächster Abschnitt),
+  ein `*` heißt: Es fehlen noch welche.
+- Gezählt wird der erste Vorschlag pro Schritt. Nicht dabei: Rückfragen, reines Buchen und der
+  neue Vorschlag nach einer Änderung.
+- Hat der Agent einen Entwurf allein angelegt und du beurteilst ihn erst beim Buchen, zählt
+  deine Antwort für den Entwurf: als Freigabe oder Korrektur und als Label für die
+  Kalibrierungskurve. Nicht, wenn der Entwurf danach noch geändert wurde (dann ist unklar,
+  welcher Schritt falsch war), und nicht bei Cancel.
+- Daten von vor dieser Änderung (23.12.2026) nicht mitzählen: „Cancel“ galt dort als Ablehnung,
+  „ja, aber …“ als Freigabe.
+
+## Entscheidungen labeln
+
+Freigaben und Ablehnungen bekommen ihr Label automatisch. Was der Agent allein
+ausgeführt hat, labelt ihr von Hand (`Governance/label_tool.py`):
+
+```
+python -m Governance.label_tool --scenario T01 --level L3                  # einzeln: j / n / s / q
+python -m Governance.label_tool --process "Werden" --level L3              # nur diese Prozesse
+python -m Governance.label_tool --scenario T01 --level L3 --all-correct    # ganzer Lauf auf einmal
+```
+
+- Faustregel: Hättest du genau diesen Vorschlag freigegeben? Dann „j“.
+- Zu jeder Entscheidung stehen dabei: was seit der Anfrage gemeldet wurde (Chat, Lager, Rechnung),
+  ausgelöste Regeln und beim Buchen der Beleg aus ERPNext mit Link (nur mit VPN, sonst nur der Link).
+- Konfidenz, Begründung und die anderen Vorschläge erscheinen erst nach dem Label, damit sie es
+  nicht beeinflussen. Sonst wäre die Kalibrierungskurve verfälscht.
+- `--all-correct` nur für Läufe, deren Belege ihr in ERPNext geprüft habt und die komplett
+  stimmen. Es zeigt vorher die Liste und fragt einmal nach. Blockierte Aktionen, offene
+  Rückfragen und vorhandene Labels bleiben unverändert.
 
 ## Chat-Texte
 

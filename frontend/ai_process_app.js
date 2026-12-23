@@ -23,15 +23,26 @@
     AGENT_AVATAR_URL: null,          // eigenes Bild (URL); null = eingebauter Roboter
 
     // "message"  = Freigeben/Ablehnen wird als normale Chatnachricht gesendet (läuft mit dem aktuellen Backend)
-    // "endpoint" = POST /processes/{id}/approvals/{approval.id}  { decision: "approve" | "reject" }
+    // "endpoint" = POST /processes/{id}/approvals/{approval.id}  { decision: "approve" | "reject" | "cancel" }
     APPROVAL_MODE: "message",
     APPROVE_TEXT: "approve",         // wird gesendet, wenn der Agent keine eigenen Wörter vorgibt
-    REJECT_TEXT: "cancel",
+    REJECT_TEXT: "reject",
+    CANCEL_TEXT: "cancel",
+    CHANGE_TEXT: "change: ",         // kommt ins Eingabefeld, der Mitarbeiter schreibt dahinter, was anders sein soll
     APPROVE_LABEL: "Approve",
-    REJECT_LABEL: "Cancel",
+    CHANGE_LABEL: "Change",
+    REJECT_LABEL: "Reject",
+    CANCEL_LABEL: "Cancel",
+    // Bedeutung der vier Antworten (Tooltip der Buttons): Sie zählen für die Correction Rate
+    APPROVE_HINT: "Der Vorschlag stimmt, ausführen",
+    CHANGE_HINT: "Der Inhalt stimmt nicht: schreib, was anders sein soll. Danach kommt der neue Vorschlag.",
+    REJECT_HINT: "Der Vorschlag ist falsch oder unnötig, nichts ausführen",
+    CANCEL_HINT: "Nur aufhören, ohne den Vorschlag zu bewerten",
 
-    // Erkennt Freigabe-Anfragen im Agenten-Text, z. B.  Reply with "approve" or "cancel".
-    // Gruppe 1 = Wort für Freigabe, Gruppe 2 = Wort für Abbruch (wird exakt so zurückgeschickt)
+    // Erkennt Freigabe-Anfragen im Agenten-Text, z. B.
+    // Reply with "approve", "change: ...", "reject" or "cancel".   (Governance/chat_format.py: _reply_line)
+    // Gruppe 1 = erstes, Gruppe 2 = letztes Wort. "change" und "reject" werden nur
+    // angeboten, wenn sie in der Zeile stehen (reines Buchen kann man nicht ändern).
     APPROVAL_TEXT_PATTERN:
       /(?:reply|respond|answer|antworte|antworten\s+sie)\b[^\n]*?["“„'‚]([^"”“'‘]+)["”“'‘][^\n]*?\b(?:or|oder)\b\s*["“„'‚]([^"”“'‘]+)["”“'‘]/i,
 
@@ -1052,10 +1063,15 @@
       approval = { status: String(approval) };
     }
 
-    // Freigabe-Anfrage nur als Text (z. B. 'Reply with "approve" or "cancel".')
+    // Freigabe-Anfrage nur als Text (z. B. 'Reply with "approve", "reject" or "cancel".')
     if (!approval && raw.role !== "user") {
       const parsed = parseApprovalText(content);
-      if (parsed) approval = { status: "pending", parsed, approveText: parsed.approveWord, rejectText: parsed.cancelWord };
+      if (parsed) {
+        approval = {
+          status: "pending", parsed, approveText: parsed.approveWord,
+          rejectText: parsed.rejectWord || parsed.cancelWord, cancelText: parsed.cancelWord
+        };
+      }
     }
 
     const audioUrl = get("audio_url");
@@ -1080,9 +1096,19 @@
     const match = String(text || "").match(CONFIG.APPROVAL_TEXT_PATTERN);
     if (!match) return null;
 
+    // Alle Antworten, die der Agent in der "Reply with …"-Zeile anbietet
+    const offered = (match[0].match(/["“„'‚][^"”“'‘]+["”“'‘]/g) || []).map(w => w.slice(1, -1).trim());
+    const offers = word => offered.find(w => w.toLowerCase().startsWith(word)) || null;
+    const first = match[1].trim();
+    const last = match[2].trim();
+
     const result = {
-      approveWord: match[1].trim(),
-      cancelWord: match[2].trim(),
+      // Kein Button "Approve", wenn es nichts freizugeben gibt: kein gültiger Vorschlag
+      // ("change: ...") oder eine Rückfrage ohne Auswahlliste ("item_code: <value>")
+      approveWord: /^change|<\w+>/i.test(first) ? null : first,
+      changeWord: offers("change"),
+      rejectWord: offers("reject"),
+      cancelWord: /^reject/i.test(last) ? null : last,
       title: null,
       risk: null,
       votes: null,
@@ -1353,11 +1379,19 @@
 
     const answer = reply.content.trim().toLowerCase();
     const approveWord = (message.approval.approveText || CONFIG.APPROVE_TEXT).toLowerCase();
-    const rejectWord = (message.approval.rejectText || CONFIG.REJECT_TEXT).toLowerCase();
 
-    if (answer === approveWord || /^(approve|approved|ja|ok|freigeben|freigegeben|✅)/.test(answer)) return "approved";
-    if (answer === rejectWord || /^(cancel|reject|nein|abbrechen|abgelehnt|ablehnen|❌)/.test(answer)) return "rejected";
+    // Nur eindeutige Antworten: "ja, aber 50 kg" ist keine Freigabe (services/review_answer.py)
+    if (/^(bitte |nein,? )?(change|adjust|edit|änder|anpass|korrektur|korrigier)/.test(answer)) return "changed";
+    if (answer === approveWord || (/^(approve|approved|ja|ok|freigeben|freigegeben|✅)/.test(answer) && isPlainAnswer(answer))) return "approved";
+    if (/^(cancel|abbrechen|abbruch|abort)\b/.test(answer) || /^stopp?[.!]?$/.test(answer)) return "cancelled";
+    if (/^(reject|abgelehnt|ablehnen|❌)/.test(answer) || (/^nein\b/.test(answer) && isPlainAnswer(answer))) return "rejected";
     return "answered";
+  }
+
+  // Keine Zahl und keine Einschränkung: "ja, mach das" ja, "ja, aber nur 10 kg" nein
+  function isPlainAnswer(text) {
+    return !/\d/.test(text)
+      && !/(^|[^a-zäöüß])(aber|nur|statt|stattdessen|sondern|nicht|kein\w*|ohne|lieber|erst|but|only|instead|not|don't)(?![a-zäöüß])/i.test(text);
   }
 
   function renderApproval(message, index, messages) {
@@ -1375,24 +1409,33 @@
       const approve = button("btn btn-primary");
       approve.innerHTML = icon("check");
       approve.append(CONFIG.APPROVE_LABEL);
-      const adjust = button("btn btn-soft", "Anpassen");
+      approve.title = CONFIG.APPROVE_HINT;
+      const change = button("btn btn-soft", CONFIG.CHANGE_LABEL);
+      change.title = CONFIG.CHANGE_HINT;
       const reject = button("btn btn-danger-soft");
       reject.innerHTML = icon("x");
       reject.append(CONFIG.REJECT_LABEL);
+      reject.title = CONFIG.REJECT_HINT;
+      const cancel = button("btn btn-soft", CONFIG.CANCEL_LABEL);
+      cancel.title = CONFIG.CANCEL_HINT;
 
       approve.addEventListener("click", () => decideApproval(message, "approve"));
       reject.addEventListener("click", () => decideApproval(message, "reject"));
-      adjust.addEventListener("click", () => {
+      cancel.addEventListener("click", () => decideApproval(message, "cancel"));
+      change.addEventListener("click", () => {
         if (chatLocked) return;
-        input.value = "Bitte anpassen: ";
+        input.value = CONFIG.CHANGE_TEXT;
         autoGrow();
         input.focus();
         input.setSelectionRange(input.value.length, input.value.length);
       });
 
-      // Bei reinen Text-Anfragen kennt der Agent nur die zwei Antworten
-      if (message.approval.parsed) actions.append(approve, reject);
-      else actions.append(approve, adjust, reject);
+      // Bei Text-Anfragen nur die Antworten, die der Agent in der Nachricht anbietet
+      const offer = message.approval.parsed || { approveWord: true, changeWord: true, rejectWord: true, cancelWord: true };
+      if (offer.approveWord) actions.append(approve);
+      if (offer.changeWord) actions.append(change);
+      if (offer.rejectWord) actions.append(reject);
+      if (offer.cancelWord) actions.append(cancel);
       wrap.appendChild(actions);
 
     } else {
@@ -1400,8 +1443,11 @@
       const labels = {
         approve: ["ok", "Freigegeben"],
         approved: ["ok", "Freigegeben"],
-        reject: ["no", "Abgebrochen"],
-        rejected: ["no", "Abgebrochen"],
+        changed: ["info", "Änderung verlangt"],
+        reject: ["no", "Abgelehnt"],
+        rejected: ["no", "Abgelehnt"],
+        cancel: ["no", "Abgebrochen"],
+        cancelled: ["no", "Abgebrochen"],
         answered: ["info", "Beantwortet"]
       };
       const [cls, label] = labels[state] || ["info", state];
@@ -1516,11 +1562,11 @@
 
     } else {
       const approval = message.approval || {};
-      ok = await sendText(
-        decision === "approve"
-          ? approval.approveText || CONFIG.APPROVE_TEXT
-          : approval.rejectText || CONFIG.REJECT_TEXT
-      );
+      ok = await sendText({
+        approve: approval.approveText || CONFIG.APPROVE_TEXT,
+        reject: approval.rejectText || CONFIG.REJECT_TEXT,
+        cancel: approval.cancelText || CONFIG.CANCEL_TEXT
+      }[decision]);
     }
 
     if (!ok) {
@@ -2129,7 +2175,8 @@
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
   const YES_RE = /^(ja|jo|jawohl|klar|genau|approve|approved|yes|freigeben|gib (es |das )?frei|genehmig\w*|mach (das|es)|passt|okay|ok|einverstanden)\b/;
-  const NO_RE = /^(nein|nee|no|cancel|abbrechen|abbruch|ablehnen|stopp?|lieber nicht)\b/;
+  const NO_RE = /^(nein|nee|no|reject|ablehnen|lieber nicht)\b/;
+  const STOP_RE = /^(cancel|abbrechen|abbruch|stopp?)\b/;
   const CONFIRM_RE = /(bestätig|confirm)/;
   const HANGUP_RE = /^(auflegen|leg auf|tschüs+|ciao|anruf beenden|bye|ende)\b/;
   const FILLERS = ["Einen Moment.", "Alles klar, ich schaue nach.", "Okay, einen Moment bitte."];
@@ -2381,9 +2428,9 @@
         if (CONFIRM_RE.test(lower)) {
           call.confirm = null;
           await callDecide(pending, "approve");
-        } else if (NO_RE.test(lower)) {
+        } else if (NO_RE.test(lower) || STOP_RE.test(lower)) {
           call.confirm = null;
-          await callDecide(pending, "reject");
+          await callDecide(pending, STOP_RE.test(lower) ? "cancel" : "reject");
         } else {
           await speak("Bitte sag „bestätigen“ oder „abbrechen“.");
         }
@@ -2392,9 +2439,10 @@
 
       const pending = findPendingApproval();
 
+      // "ja aber 50 Kilo" ist kurz, aber keine Freigabe: geht als Text an den Agenten
       if (pending && isShort) {
 
-        if (YES_RE.test(lower) || CONFIRM_RE.test(lower)) {
+        if ((YES_RE.test(lower) || CONFIRM_RE.test(lower)) && isPlainAnswer(lower)) {
           if (isRiskyApproval(pending.message)) {
             call.confirm = pending;
             renderCallApproval();
@@ -2405,8 +2453,13 @@
           return;
         }
 
-        if (NO_RE.test(lower)) {
+        if (lower === "lieber nicht" || (NO_RE.test(lower) && isPlainAnswer(lower))) {
           await callDecide(pending, "reject");
+          return;
+        }
+
+        if (STOP_RE.test(lower)) {
+          await callDecide(pending, "cancel");
           return;
         }
       }
@@ -2431,7 +2484,11 @@
 
   async function callDecide(pending, decision) {
 
-    await speak(decision === "approve" ? "Alles klar, ich gebe das frei." : "Okay, ich breche das ab.");
+    await speak({
+      approve: "Alles klar, ich gebe das frei.",
+      reject: "Okay, ich lehne das ab.",
+      cancel: "Okay, ich breche das ab."
+    }[decision]);
 
     if (!call.active) return;
 
@@ -2562,7 +2619,11 @@
       if (confidence !== null && pending) parts.push(`Ich bin mir zu ${confidence} Prozent sicher.`);
     }
 
-    if (pending) parts.push("Soll ich das freigeben? Sag ja oder nein.");
+    if (pending) {
+      parts.push(approval.parsed && approval.parsed.changeWord
+        ? "Soll ich das freigeben? Sag ja, nein oder zum Beispiel: Ändere die Menge auf 50 Kilo."
+        : "Soll ich das freigeben? Sag ja oder nein.");
+    }
 
     return cleanForSpeech(parts.join(" "));
   }
@@ -2894,6 +2955,7 @@
     timer: null,
     busy: false,
     tab: "processes",          // Übersicht: "processes" | "analysis"
+    calibView: "all",          // Kalibrierungskurve: "all" | "risk" | "mode"
     openVariants: new Set(),   // aufgeklappte Varianten bleiben beim Aktualisieren offen
     logOpen: false
   };
@@ -2912,11 +2974,13 @@
   };
   const HUMAN_INFO = {
     approve: "freigegeben", select: "andere Option gewählt", edit: "korrigiert",
-    reject: "abgelehnt", provide_info: "Angabe ergänzt"
+    revise: "Änderung verlangt", reject: "abgelehnt", cancel: "abgebrochen (ohne Urteil)",
+    provide_info: "Angabe ergänzt"
   };
   const RULE_INFO = {
     new_supplier: "Neuer Lieferant", amount_limit: "Betragsgrenze", price_deviation: "Preisabweichung",
-    invoice_mismatch: "Rechnung weicht ab", rule_data_unavailable: "Regeldaten fehlen"
+    invoice_mismatch: "Rechnung weicht ab", rule_data_unavailable: "Regeldaten fehlen",
+    employee_change: "Nach Änderung"
   };
   const INVOICE_STATUS_DE = {
     delivered: ["zugeordnet", "ok"], received: ["empfangen", ""], processing: ["in Arbeit", ""],
@@ -3008,6 +3072,26 @@
     return select;
   }
 
+  // Alle Prozesse oder nur die Testfälle (Prozessname beginnt mit T01, T02 …)
+  function dashTestsSelect() {
+    let select = root.querySelector("#dashTests");
+    if (!select) {
+      const label = el("label", "dash-field");
+      label.appendChild(el("span", null, "Daten"));
+      select = el("select");
+      select.id = "dashTests";
+      [["", "Alle Prozesse"], ["1", "Nur Testfälle"]].forEach(([v, t]) => {
+        const o = el("option", null, t);
+        o.value = v;
+        select.appendChild(o);
+      });
+      select.addEventListener("change", () => loadDashboard(true));
+      dashLevel.closest("label").after(label);
+      label.appendChild(select);
+    }
+    return select;
+  }
+
   function levelPill(level) {
     return pill(level || "–", "lvl lvl-" + String(level || "").toLowerCase());
   }
@@ -3087,48 +3171,101 @@
     return box;
   }
 
-  function calibrationChart(calibration) {
-    // x = Konfidenz, y = Trefferquote; Diagonale = perfekt kalibriert
-    const W = 320, H = 240, P = { l: 36, r: 12, t: 12, b: 34 };
-    const box = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "dash-svg", role: "img" });
+  // Kalibrierungskurve: Ansichten der Karte und Namen der einzelnen Kurven
+  const CALIB_VIEWS = [["all", "Gesamt"], ["risk", "Nach Risiko"], ["mode", "Nach Modus"]];
+  const CALIB_DE = {
+    conf_consistency: "Übereinstimmung der Vorschläge", conf_verbal: "Selbsteinschätzung des Agenten",
+    draft: "Entwurf anlegen", submit: "Buchen (submit)", payment: "Zahlung",
+    single: "Ein Modell (single)", ensemble: "Mehrere Modelle (ensemble)"
+  };
+
+  function calibrationPanel(curve, maxN) {
+    // oben: x = Konfidenz, y = Trefferquote, Diagonale = perfekt kalibriert
+    // unten: Anzahl der gelabelten Entscheidungen je Punkt (Skala für alle Kurven gleich)
+    const W = 320, H = 290, P = { l: 36, r: 12, t: 10, b: 84 }, base = H - 32, barMax = 28;
+    const box = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "dash-svg", role: "img",
+      "aria-label": `Kalibrierungskurve ${CALIB_DE[curve.key] || curve.key}` });
     const X = v => P.l + v * (W - P.l - P.r);
     const Y = v => H - P.b - v * (H - P.t - P.b);
 
     [0, 0.25, 0.5, 0.75, 1].forEach(f => {
       box.appendChild(svg("line", { x1: X(0), x2: X(1), y1: Y(f), y2: Y(f), class: "grid" }));
-      box.appendChild(svg("text", { x: P.l - 6, y: Y(f) + 4, class: "axis", "text-anchor": "end" }, f.toFixed(2)));
-      box.appendChild(svg("text", { x: X(f), y: H - P.b + 14, class: "axis", "text-anchor": "middle" }, f.toFixed(2)));
+      box.appendChild(svg("text", { x: P.l - 6, y: Y(f) + 4, class: "axis", "text-anchor": "end" }, Math.round(f * 100) + "%"));
+      box.appendChild(svg("text", { x: X(f), y: H - 18, class: "axis", "text-anchor": "middle" }, f.toLocaleString("de-DE")));
     });
+    box.appendChild(svg("line", { x1: X(0), x2: X(1), y1: base, y2: base, class: "grid" }));
+    box.appendChild(svg("text", { x: P.l - 6, y: base, class: "axis", "text-anchor": "end" }, "n"));
     box.appendChild(svg("line", { x1: X(0), y1: Y(0), x2: X(1), y2: Y(1), class: "diag" }));
     box.appendChild(svg("text", { x: (W + P.l) / 2, y: H - 4, class: "axis", "text-anchor": "middle" }, "Konfidenz"));
 
-    let any = false;
-    [["single", "s-single"], ["ensemble", "s-ensemble"]].forEach(([mode, cls]) => {
-      const pts = (calibration[mode] || []).filter(b => b.n > 0 && b.confidence !== null);
-      if (!pts.length) return;
-      any = true;
-      box.appendChild(svg("polyline", {
-        points: pts.map(b => `${X(b.confidence)},${Y(b.accuracy)}`).join(" "), class: "line " + cls }));
-      pts.forEach(b => {
-        const c = svg("circle", { cx: X(b.confidence), cy: Y(b.accuracy), r: 3 + Math.min(6, Math.sqrt(b.n)),
-          class: "dot " + cls });
-        c.appendChild(svg("title", {}, `${mode}: Konfidenz ${b.confidence}, Treffer ${Math.round(b.accuracy * 100)} %, n=${b.n}`));
-        box.appendChild(c);
-      });
-    });
+    if (curve.threshold) {
+      const x = X(curve.threshold);
+      box.appendChild(svg("line", { x1: x, x2: x, y1: Y(1), y2: Y(0), class: "limit" }));
+    }
 
-    const wrap = el("div", "dash-calib");
-    wrap.appendChild(box);
-    if (!any) wrap.appendChild(emptyNote("Noch keine gelabelten Entscheidungen."));
-    const legend = el("div", "dash-legend");
-    [["s-single", "ein Modell (single)"], ["s-ensemble", "mehrere Modelle (ensemble)"], ["diag", "perfekt kalibriert"]]
-      .forEach(([cls, text]) => {
-        const item = el("span", "dash-legend-item");
-        item.append(el("i", cls), document.createTextNode(text));
-        legend.appendChild(item);
+    curve.points.forEach(p => {
+      const x = X(p.confidence), h = Math.max(2, p.n / maxN * barMax);
+      box.appendChild(svg("line", { x1: x, x2: x, y1: Y(p.low), y2: Y(p.high), class: "range" }));
+      box.appendChild(svg("rect", { x: x - 5, y: base - h, width: 10, height: h, rx: 2, class: "bar" }));
+      box.appendChild(svg("text", { x, y: base - h - 3, class: "axis", "text-anchor": "middle" }, p.n));
+    });
+    box.appendChild(svg("polyline", {
+      points: curve.points.map(p => `${X(p.confidence)},${Y(p.accuracy)}`).join(" "), class: "line s-single" }));
+    curve.points.forEach(p => {
+      const x = X(p.confidence);
+      box.appendChild(svg("circle", { cx: x, cy: Y(p.accuracy), r: 5, class: "dot s-single" }));
+      const hit = svg("rect", { x: x - 10, y: P.t, width: 20, height: base - P.t, class: "hit" });
+      hit.appendChild(svg("title", {}, `Konfidenz ${fmt(p.confidence)}: ${pct(p.accuracy)} richtig, n = ${p.n}\n` +
+        `95-%-Bereich: ${pct(p.low)} bis ${pct(p.high)}`));
+      box.appendChild(hit);
+    });
+    return box;
+  }
+
+  function calibrationCard(views) {
+    const c = card("Kalibrierungskurve", "dash-wide");
+    if (!views) {
+      c.appendChild(emptyNote("Die Kurve braucht das aktuelle Backend – bitte neu starten."));
+      return c;
+    }
+    const tabs = el("div", "dash-tabs");
+    const panels = el("div", "dash-calib-panels");
+
+    const show = view => {
+      dash.calibView = view;           // bleibt beim automatischen Aktualisieren erhalten
+      [...tabs.children].forEach(t => {
+        t.classList.toggle("is-active", t.dataset.view === view);
+        t.setAttribute("aria-pressed", String(t.dataset.view === view));
       });
-    wrap.appendChild(legend);
-    return wrap;
+      panels.innerHTML = "";
+      const curves = views[view];
+      const maxN = Math.max(1, ...curves.flatMap(k => k.points.map(p => p.n)));
+      curves.forEach(curve => {
+        const panel = el("div", "dash-calib-panel");
+        panel.appendChild(el("h4", null, CALIB_DE[curve.key] || curve.key));
+        if (curve.n) {
+          panel.appendChild(el("p", null, `n = ${curve.n} · richtig ${pct(curve.accuracy)} · ECE ${fmt(curve.ece, 3)} · AUROC ${fmt(curve.auroc)}` +
+            (view !== "risk" ? "" : curve.threshold ? ` · Schwelle L2: ${curve.threshold.toLocaleString("de-DE")} (gepunktet)`
+              : " · auf L2 immer mit Freigabe")));
+          panel.appendChild(calibrationPanel(curve, maxN));
+        } else {
+          panel.appendChild(emptyNote("Noch keine gelabelten Entscheidungen."));
+        }
+        panels.appendChild(panel);
+      });
+    };
+
+    CALIB_VIEWS.forEach(([view, label]) => {
+      const tab = button("dash-tab", label);
+      tab.dataset.view = view;
+      tab.addEventListener("click", () => show(view));
+      tabs.appendChild(tab);
+    });
+    c.append(tabs, panels);
+    c.appendChild(hint("Punkte auf der gestrichelten Linie = Konfidenz stimmt, darunter = zu selbstsicher. " +
+      "Senkrechter Strich = 95-%-Bereich: Je länger, desto weniger Fälle stecken dahinter. Balken unten = Anzahl der Fälle."));
+    show(dash.calibView);
+    return c;
   }
 
   // ---------- Tab "Auswertung" (Forschungsfragen) ----------
@@ -3136,6 +3273,7 @@
   const REASON_DE = {
     low_confidence: "Konfidenz unter Schwelle",
     hard_rule: "Harte Regel ausgelöst",
+    employee_change: "Neu vorgelegt nach Änderung",
     level_l1: "L1: Freigabe immer nötig",
     missing_info: "Angabe fehlt",
     tie: "Gleichstand zweier Varianten",
@@ -3330,6 +3468,41 @@
     return wrap;
   }
 
+  // Correction Rate: gleiche Zahlen wie python -m Governance.report (Abschnitt KORREKTUREN)
+  function correctionCard(view) {
+
+    const c = card("Correction Rate", "dash-span2");
+    if (!view) {
+      c.appendChild(emptyNote("Die Correction Rate braucht das aktuelle Backend – bitte neu starten."));
+      return c;
+    }
+
+    const groups = [view.by_level.L1, view.by_level.L2, view.by_level.L3, view.all];
+    const need = g => g.correction_need === null ? "–" : pct(g.correction_need) + (g.n_auto_unlabelled ? "*" : "");
+
+    c.appendChild(miniTable(["", levelPill("L1"), levelPill("L2"), levelPill("L3"), "Gesamt"], [
+      ["Vorschläge", ...groups.map(g => num(g.n_proposals))],
+      ["vom Menschen beurteilt", ...groups.map(g => num(g.n_reviews))],
+      ["davon korrigiert", ...groups.map(g => num(g.n_corrected))],
+      ["Correction Rate", ...groups.map(g => pct(g.correction_rate))],
+      ["automatisch und falsch", ...groups.map(g => num(g.n_auto_wrong))],
+      ["automatisch, ohne Label", ...groups.map(g => num(g.n_auto_unlabelled))],
+      ["Korrekturbedarf gesamt", ...groups.map(need)]
+    ]));
+
+    const fields = Object.entries(view.fields);
+    if (fields.length) {
+      c.appendChild(el("h4", null, "Was wurde korrigiert?"));
+      c.appendChild(hBars(fields, "warn"));
+    }
+
+    c.appendChild(hint("Correction Rate = geändert oder abgelehnt / beurteilte Vorschläge. Rückfragen, reines Buchen und Cancel zählen nicht. " +
+      "L2 und L3 legen nur unsichere Fälle oder Regelverstöße vor, eine höhere Rate heißt dort nicht: schlechter."));
+    c.appendChild(hint("Korrekturbedarf = (korrigiert + automatisch und falsch) / alle beurteilten Vorschläge: für den Vergleich der Stufen. " +
+      "* = vorläufig, es fehlen noch Labels für automatische Aktionen."));
+    return c;
+  }
+
   function renderAnalysis(data) {
 
     const a = data.analysis;
@@ -3350,6 +3523,8 @@
         "Automatische Entscheidungen labeln: python -m Governance.label_tool"));
     }
 
+    dashBody.appendChild(calibrationCard(data.charts.calibration_views));
+
     const rq1 = el("div", "dash-charts");
 
     const metrics = card("Kennzahlen der Kalibrierung");
@@ -3365,11 +3540,6 @@
     metrics.appendChild(hint("ECE: Abstand Konfidenz ↔ Trefferquote (0 = perfekt). Brier: Fehler der Wahrscheinlichkeit (0 = perfekt). " +
       "AUROC: Wie gut trennt die Konfidenz richtige von falschen Entscheidungen (0,5 = Zufall, 1 = perfekt)."));
     rq1.appendChild(metrics);
-
-    const calib = card("Kalibrierungskurve");
-    calib.appendChild(calibrationChart(data.charts.calibration));
-    calib.appendChild(hint("Punkte auf der Diagonale = Konfidenz stimmt. Unter der Diagonale = Agent ist zu selbstsicher."));
-    rq1.appendChild(calib);
 
     const hist = card("Konfidenz-Verteilung: richtig oder falsch?");
     hist.appendChild(histChart(a.confidence_hist));
@@ -3420,6 +3590,8 @@
     levels.appendChild(hint("„Fehler ohne Mensch“: automatisch ausgeführt und als falsch gelabelt – der Preis für weniger Eingriffe."));
     rq2.appendChild(levels);
 
+    rq2.appendChild(correctionCard(data.charts.corrections));
+
     const byLevel = card("Entscheidungen je Autonomiestufe");
     byLevel.appendChild(hStack(["L1", "L2", "L3"].map(lvl => ({ label: levelPill(lvl), counts: data.charts.by_level[lvl] }))));
     rq2.appendChild(byLevel);
@@ -3452,7 +3624,8 @@
     rq2.appendChild(rules);
 
     const perDay = card("Entscheidungen pro Tag");
-    perDay.appendChild(barChart(data.charts.decisions_per_day.map(d => ({
+    // Projektstart 13.11.2026: Tage davor nicht anzeigen
+    perDay.appendChild(barChart(data.charts.decisions_per_day.filter(d => d.day >= "2026-11-13").map(d => ({
       label: d.day.slice(8, 10) + "." + d.day.slice(5, 7), value: d.n, title: `${d.day}: ${d.n}` }))));
     rq2.appendChild(perDay);
 
@@ -3485,7 +3658,11 @@
   }
 
   async function loadDashboard(showLoading) {
-    if (!dash.open || dash.busy) return;
+    if (!dash.open) return;
+    if (dash.busy) {
+      if (showLoading) dash.again = true;   // Filter geändert, während noch geladen wird
+      return;
+    }
     dash.busy = true;
 
     const processId = dash.processId;
@@ -3503,6 +3680,7 @@
       } else {
         const params = new URLSearchParams({ days: dashDays.value });
         if (dashLevel.value) params.set("level", dashLevel.value);
+        if (dashTestsSelect().value) params.set("tests", "true");
         dash.data = await apiRequest(`/dashboard?${params}`);
         if (dash.processId) return;
         renderOverview();
@@ -3514,6 +3692,10 @@
       }
     } finally {
       dash.busy = false;
+      if (dash.again) {
+        dash.again = false;
+        loadDashboard(true);
+      }
     }
   }
 
@@ -3531,8 +3713,8 @@
     if (!data) return;
 
     dashTitle.textContent = "Dashboard";
-    dashSubtitle.textContent = `Alle Prozesse von ${CONFIG.AGENT_NAME} · letzte ${data.filters.days} Tage` +
-      (data.filters.level ? ` · ${data.filters.level}` : "");
+    dashSubtitle.textContent = `${data.filters.tests ? "Nur Testfälle" : "Alle Prozesse"} von ${CONFIG.AGENT_NAME}` +
+      ` · letzte ${data.filters.days} Tage` + (data.filters.level ? ` · ${data.filters.level}` : "");
     dashBack.hidden = true;
     dashFilters.hidden = false;
     dashTabs.hidden = false;
@@ -3545,6 +3727,16 @@
     const k = data.kpis;
     const scroll = dashBody.scrollTop;
     dashBody.innerHTML = "";
+
+    // Ein altes Backend kennt den Filter nicht und würde still alle Prozesse liefern
+    if (dashTestsSelect().value && data.filters.tests === undefined) {
+      dashBody.appendChild(emptyNote("Der Filter „Nur Testfälle“ braucht das aktuelle Backend – bitte neu starten."));
+      return;
+    }
+    if (data.filters.tests && !data.processes.length && !k.decisions) {
+      dashBody.appendChild(emptyNote("Keine Testfälle für diese Auswahl. Ein Prozess zählt als Testfall, wenn sein Name mit der Nummer beginnt, z. B. „T01 Einkauf“."));
+      return;
+    }
 
     if (dash.tab === "analysis") {
       renderAnalysis(data);
@@ -3783,7 +3975,7 @@
       const meta = el("div", "tl-meta");
       meta.appendChild(confBar(d.conf_consistency));
       meta.appendChild(el("span", "dash-muted",
-        `${d.n_samples || "?"} Varianten · ${d.sampling_mode || "single"}` +
+        (d.n_samples === 0 ? "Konfidenz vom Entwurf" : `${d.n_samples || "?"} Varianten · ${d.sampling_mode || "single"}`) +
         (d.threshold !== null && d.threshold !== undefined ? ` · Schwelle ${Number(d.threshold).toFixed(2)}` : "")));
       if (d.sample_models && typeof d.sample_models === "object") {
         Object.entries(d.sample_models).forEach(([model, v]) =>
@@ -4101,7 +4293,7 @@
         { id: 10, role: "user", content: "Bitte die offene Rechnung von Müller bezahlen.", created_at: minutesAgo(3) },
         {
           id: 11, role: "assistant", created_at: minutesAgo(2),
-          content: 'Step: Submit the Payment Entry to pay the supplier.\nI need your decision. Payments always need approval. Risk: payment.\nProposal (5/5 votes):\n- Submit Payment Entry\n- Document: ACC-PAY-2026-00081\nReply with "approve" or "cancel".'
+          content: 'Step: Submit the Payment Entry to pay the supplier.\nI need your decision. Payments always need approval. Risk: payment.\nProposal (5/5 votes):\n- Submit Payment Entry\n- Document: ACC-PAY-2026-00081\nReply with "approve", "reject" or "cancel".'
         }
       ],
       31: [],

@@ -14,6 +14,7 @@ Binning:
 """
 
 from collections import defaultdict
+from math import sqrt
 from typing import Any
 
 
@@ -89,6 +90,15 @@ def bins_for(records, conf_field="conf_consistency", binning=None, n_bins=10):
     if (binning or binning_for(conf_field)) == "value":
         return reliability_by_value(records, conf_field)
     return reliability(records, conf_field, n_bins)
+
+
+def wilson(share: float, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95 % interval (Wilson) of a share: how far the point could be off with n cases."""
+
+    centre = share + z * z / (2 * n)
+    spread = z * sqrt(share * (1 - share) / n + z * z / (4 * n * n))
+    low, high = (centre - spread) / (1 + z * z / n), (centre + spread) / (1 + z * z / n)
+    return max(0.0, low), min(1.0, high)
 
 
 def ece(records, conf_field="conf_consistency", n_bins=10, binning="fixed") -> float | None:

@@ -1041,13 +1041,16 @@ def describe_hits(
             details.append("This step is not part of the process playbook: the agent's own "
                            "solution for an exception, so a human approves it.")
 
+        elif hit == "employee_change":
+            details.append("This is the proposal with your change, please check it.")
+
         elif hit == "invoice_mismatch":
             invoice = facts.get("invoice") or {}
             details.append(
                 "The supplier's invoice does not match order and goods receipt: "
                 + " ".join(invoice_differences(action, facts, cfg))
                 + f" Approve books the invoice as billed ({format_eur(float(invoice.get('total') or 0))})."
-                + " Cancel books nothing: clarify the difference with the supplier,"
+                + " Reject books nothing: clarify the difference with the supplier,"
                 + " I keep waiting for a corrected invoice."
             )
 

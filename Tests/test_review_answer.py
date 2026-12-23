@@ -3,6 +3,8 @@ Tests for the chat answer parser (services/review_answer.py).
 No LLM, ERPNext or database connection is required.
 """
 
+import re
+
 import pytest
 
 from Governance.chat_format import executable_options, format_escalation
@@ -41,20 +43,52 @@ def action_of(text, payload=ESCALATION):
 
 # ------------------------------------------------------------ escalation
 
-@pytest.mark.parametrize("text", ["ja", "Ja, passt!", "ok", "freigeben", "freigebe",
-                                  "ja passt, 10 kg", "go", "no problem, mach", "kein Problem"])
+@pytest.mark.parametrize("text", ["ja", "Ja, passt!", "ok", "freigeben", "freigebe", "approve", "Ja bitte.",
+                                  "go", "no problem, mach", "kein Problem", "ja, mach das so", "yes, looks good"])
 def test_approve(text):
     assert parse_review_answer(text, ESCALATION) == {"action": "approve"}
 
 
-@pytest.mark.parametrize("text", ["nein", "abbrechen", "cancel", "no", "stop bitte",
+@pytest.mark.parametrize("text", ["nein", "no", "reject", "ablehnen", "nein danke", "nein, das ist falsch", "falsch",
+                                  "Ablehnen, falscher Lieferant", "reject: we have enough flour",
                                   "nicht freigeben", "don't approve", "nicht machen"])
 def test_reject(text):
-    assert action_of(text) == "reject"
+    assert parse_review_answer(text, ESCALATION) == {"action": "reject", "comment": text}
 
 
-@pytest.mark.parametrize("text", ["ja, aber nicht vergessen", "mach das nicht",
-                                  "vielleicht", "", "Japan"])
+@pytest.mark.parametrize("text", ["abbrechen", "cancel", "stop bitte", "Bitte abbrechen!", "nein, abbrechen",
+                                  "Abbrechen, wir brauchen das nicht mehr"])
+def test_cancel_is_no_judgement(text):
+    assert parse_review_answer(text, ESCALATION) == {"action": "cancel", "comment": text}
+
+
+@pytest.mark.parametrize("text, change", [
+    ("change: 50 Kg", "50 Kg"), ("Change:50 Kg", "50 Kg"), ("ändern: 50 kg statt 25", "50 kg statt 25"),
+    ("Bitte anpassen: Lieferant Bio-Mühle", "Lieferant Bio-Mühle"), ("nein, ändern: 50 kg", "50 kg"),
+    ("change: not 25 but 50 Kg", "not 25 but 50 Kg"), ("change: ok, but 50 Kg", "ok, but 50 Kg"),
+    ("Ändere die Menge auf 50 kg", "Ändere die Menge auf 50 kg"), ("ändern 50 Kilo", "ändern 50 Kilo"),
+    ("change the supplier to Bio-Mühle", "change the supplier to Bio-Mühle"),
+])
+def test_change(text, change):
+    assert parse_review_answer(text, ESCALATION) == {"action": "revise", "change": change}
+
+
+@pytest.mark.parametrize("text", ["change", "change:", "ändern", "bitte ändern", "Änderung passt",
+                                  "ändere nichts, passt so", "change it", "changed my mind"])
+def test_a_change_has_to_say_what(text):
+    assert action_of(text) == "unknown"
+
+
+@pytest.mark.parametrize("text", [
+    # bug 23.12.: these ran the old proposal ("ja, aber ...") or ended the run ("nein, 50 kg")
+    "ja, aber 50 kg", "ja passt, 10 kg", "ja, aber nur 10 kg", "ok aber nimm Bio-Mühle", "ja und noch Zucker",
+    "yes but only 10", "nein, 50 kg", "nein, lieber Bio-Mühle", "nicht 10, sondern 15 kg", "50 kg statt 25"])
+def test_mixed_answers_never_run_or_end_anything(text):
+    assert action_of(text) == "unknown"
+
+
+@pytest.mark.parametrize("text", ["ja, aber nicht vergessen", "mach das nicht", "ok, falsch",
+                                  "vielleicht", "", "Japan", "warum Bio-Mühle?"])
 def test_unclear_answers_are_asked_again(text):
     assert action_of(text) == "unknown"
 
@@ -67,8 +101,8 @@ def test_pure_choice_selects_the_shown_option(text, index):
 
 
 def test_numbers_in_a_sentence_are_no_choice():
-    assert action_of("ja, aber nur 10 kg") == "approve"
     assert action_of("10 kg") == "unknown"
+    assert action_of("nimm 2 kg") == "unknown"
 
 
 def test_choice_out_of_range_is_asked_again():
@@ -85,6 +119,25 @@ def test_numbering_skips_options_that_are_not_shown():
     assert parse_review_answer("1", INVALID_FIRST) == {"action": "select", "index": 1}
     assert parse_review_answer("2", INVALID_FIRST) == {"action": "select", "index": 2}
     assert action_of("3", INVALID_FIRST) == "unknown"
+
+
+def test_approve_means_the_proposal_the_chat_shows():
+    # Most samples invalid, one option left: it is shown as the proposal
+    one = {**INVALID_FIRST, "options": INVALID_FIRST["options"][:2]}
+    assert '"approve"' in format_escalation(one)
+    assert parse_review_answer("ja", one) == {"action": "select", "index": 1}
+    # two options left: the human has to choose (human_review does not accept an approve)
+    assert '"approve"' not in format_escalation(INVALID_FIRST)
+
+
+@pytest.mark.parametrize("payload", [ESCALATION, INVALID_FIRST, {**ESCALATION, "options": ESCALATION["options"][:1]}])
+def test_every_answer_the_chat_offers_is_understood(payload):
+    line = format_escalation(payload).splitlines()[-1]
+    meaning = {"approve": "approve", "change: ...": "revise", "reject": "reject", "cancel": "cancel"}
+    offered = re.findall(r'"([^"]+)"', line)
+    assert {"change: ...", "reject", "cancel"} <= set(offered)
+    for word in offered:
+        assert action_of(word, payload) == meaning[word]
 
 
 # ------------------------------------------------------------ missing information
@@ -110,6 +163,11 @@ def test_missing_info_id_or_name_selects_a_suggestion(text, item):
     assert parse_review_answer(text, MISSING) == {"action": "provide_info", "info": {"item_code": item}}
 
 
-@pytest.mark.parametrize("text", ["abbrechen", "cancel", "nein", "abbrechen bitte", "Stopp!"])
+@pytest.mark.parametrize("text", ["abbrechen", "cancel", "abbrechen bitte", "Stopp!"])
 def test_missing_info_cancel(text):
+    assert action_of(text, MISSING) == "cancel"
+
+
+@pytest.mark.parametrize("text", ["nein", "ablehnen"])
+def test_missing_info_reject(text):
     assert action_of(text, MISSING) == "reject"

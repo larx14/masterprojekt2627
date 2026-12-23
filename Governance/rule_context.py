@@ -1197,6 +1197,7 @@ class RuleContext:
     facts: dict[str, Any] = field(default_factory=dict)
     error: str | None = None                       # data could not be loaded
     checked_at_creation: bool = False              # submit of an unchanged own draft
+    document: dict[str, Any] | None = None         # submit: the document as it is in ERPNext
 
 
 # ------------------------------------------------------------------ helpers
@@ -2766,6 +2767,7 @@ def build(
         subject_action = action
         # necessary so that business facts need to be loaded at submit 
         checked_at_creation = False
+        document = None
 
         # Sending an e-mail: the draft, so the approval shows the whole e-mail.
         if action.get("tool") == "mail_send":
@@ -2828,6 +2830,7 @@ def build(
                     f"'{args['name']}' was not found."
                 )
 
+            document = doc
             subject = rule_subject(doc)
 
             checked_at_creation = unchanged_since_create(
@@ -2897,7 +2900,7 @@ def build(
             )
 
         #return RuleContext(subject_action, facts)
-        return RuleContext( action=subject_action,  facts=facts, checked_at_creation=checked_at_creation )
+        return RuleContext( action=subject_action,  facts=facts, checked_at_creation=checked_at_creation, document=document )
 
     except Exception as exc:
         return RuleContext(action, facts, error=f"{type(exc).__name__}: {exc}")

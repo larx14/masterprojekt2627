@@ -239,6 +239,17 @@ def test_stopped_while_waiting():
     assert final["message"].startswith("Process stopped: Stopped by the employee")
 
 
+def test_stopped_at_an_approval_is_no_rejection():
+    state = {"plan": [step("s1", "erp_submit", "completed"), step("s2", "erp_create", "pending")],
+             "step_results": {"s1": {"status": "completed", "result": {}}},
+             "status": "review_cancelled", "governance": {"human_comment": "cancel"},
+             "history": [{"event": "human_review", "answer": "cancel"}]}
+    final = finalizer(state)["final_result"]
+    assert final["outcome"] == "stopped"
+    assert final["message"].startswith("Process stopped: The employee stopped the process at an approval.")
+    assert "rejected" not in final["message"].lower() and "1x stopped" in final["message"]
+
+
 # Graph: an invalid first plan ends in the Finalizer.
 
 class MockStructuredLLM:

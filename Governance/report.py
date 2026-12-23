@@ -3,9 +3,24 @@ Terminal report for the decision log.
 
     python -m Governance.report
     python -m Governance.report --level L2
-    python -m Governance.report --scenario bp- --since 2026-12-01
+    python -m Governance.report --scenario T01 --since 2026-12-01
     python -m Governance.report --include-read
     python -m Governance.report --json
+
+Correction rate: how often a human had to change or reject a proposal.
+Counted is the first proposal of every step that has content of its own
+(create, change or cancel a document, send a mail). Not counted: questions of the
+agent, booking an existing document (erp_submit), the new proposal after a
+change, "cancel" (no judgement) and supplier invoices that do not match.
+A draft the agent created itself, but a human judged when it was booked
+(Governance/booking.py), counts as a reviewed proposal, not as autonomous.
+
+- correction_rate  corrected / answered approvals. On L2 and L3 only the
+                   uncertain cases or rule hits are shown to a human, so a
+                   higher rate there is no worse agent.
+- correction_need  (corrected + wrong autonomous) / all judged proposals.
+                   Comparable between the levels, needs the labels of the
+                   autonomous actions (Governance.label_tool).
 
 Works without labels (decision, escalation and correction rates).
 Accuracy, ECE, Brier and AUROC appear once records have 'correct' set
@@ -20,16 +35,33 @@ from collections import Counter
 from typing import Any
 
 from Governance.calibration import auroc, bins_for, binning_for, brier, ece
+from Governance.chat_format import _differing_fields, _flat, _label
+from Governance.config import get_config
+from Governance.labels import EMPLOYEE_CHANGE, INVOICE_MISMATCH
 
 
 FIELDS = (
     "created_at", "scenario_id", "step_id", "tool", "risk", "autonomy_level",
     "n_samples", "conf_consistency", "conf_verbal", "decision",
     "human_action", "corrected", "correct",
+    "process_id", "rule_hits", "chosen_action", "final_action",
 )
 
 ESCALATED = ("escalate", "needs_human")
 METHODS = (("conf_consistency", "Konsistenz"), ("conf_verbal", "Selbsteinschätzung"))
+
+# Books a document as it is: the human only sees its number
+BOOKING_TOOLS = ("erp_submit",)
+
+# Names of the corrected fields; fields the agent does not decide are left out
+FIELD_NAMES = {
+    "item_code": "Artikel", "production_item": "Artikel", "qty": "Menge", "uom": "Einheit",
+    "rate": "Preis", "supplier": "Lieferant", "customer": "Kunde",
+    "schedule_date": "Datum", "delivery_date": "Datum", "planned_start_date": "Datum",
+    "warehouse": "Lager", "set_warehouse": "Lager", "from_warehouse": "Lager",
+    "s_warehouse": "Lager", "t_warehouse": "Lager",
+}
+SECONDARY_FIELDS = ("conversion_factor", "stock_qty", "amount", "item_name", "doctype", "name")
 
 
 # ------------------------------------------------------------------ data
@@ -78,32 +110,138 @@ def _rate(part, total):
     return part / total if total else None
 
 
+def _hits(record) -> list:
+    return record.get("rule_hits") or []
+
+
+def _alone(record) -> bool:
+    """Executed without a human, also not judged later when the draft was booked."""
+    return record.get("decision") == "auto" and not record.get("human_action")
+
+
+def _reviews(records, decisions=("escalate",)):
+    """
+    The approvals a human judged, each step once. Questions of the agent
+    (needs_human) are no proposal that could be corrected; old records have
+    corrected = True there, so the decision counts.
+    """
+    return [r for r in records if r.get("decision") in decisions
+            and r.get("human_action") and r.get("corrected") is not None
+            and not {EMPLOYEE_CHANGE, INVOICE_MISMATCH} & set(_hits(r))]
+
+
+def is_proposal(record: dict[str, Any]) -> bool:
+    """A first proposal with content of the agent's own (see module doc)."""
+    return (record.get("decision") in ("auto", "escalate") and record.get("risk") != "read"
+            and record.get("tool") not in BOOKING_TOOLS
+            and not {EMPLOYEE_CHANGE, INVOICE_MISMATCH} & set(_hits(record)))
+
+
+def corrections(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """The correction rate and its parts for one group of records."""
+
+    proposals = [r for r in records if is_proposal(r)]
+    reviews = _reviews(proposals, ("escalate", "auto"))       # auto: judged at the booking
+    auto = [r for r in proposals if _alone(r)]
+    labelled = [r for r in auto if r.get("correct") is not None]
+    corrected = sum(bool(r["corrected"]) for r in reviews)
+    wrong = sum(not r["correct"] for r in labelled)
+
+    return {
+        "n_proposals": len(proposals),
+        "n_reviews": len(reviews),
+        "n_corrected": corrected,
+        "correction_rate": _rate(corrected, len(reviews)),
+        "n_auto": len(auto),
+        "n_auto_wrong": wrong,
+        "n_auto_unlabelled": len(auto) - len(labelled),
+        # Unknown as long as no autonomous action has a label
+        "correction_need": None if auto and not labelled
+        else _rate(corrected + wrong, len(reviews) + len(labelled)),
+    }
+
+
+def _changed_fields(before, after) -> set[str]:
+    """{"Menge", "Lieferant"}: what differs between two versions of an action."""
+
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return set()
+    ignore = (set(get_config().get("ignore_fields", [])) - {"uom"}) | set(SECONDARY_FIELDS)
+
+    def fields_of(action):
+        args = _flat(action).get("args") or {}
+        changes = args.get("changes")                       # erp_update
+        return clean({**args, **changes, "changes": None} if isinstance(changes, dict) else args)
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items() if k not in ignore and v not in (None, "", [])}
+        return [clean(v) for v in value] if isinstance(value, list) else value
+
+    fields = _differing_fields([{"args": fields_of(before)}, {"args": fields_of(after)}])
+    return {FIELD_NAMES.get(f, _label(f)) for f in fields if f != "items"}      # its rows are compared
+
+
+def corrected_fields(records: list[dict[str, Any]]) -> dict[str, int]:
+    """
+    What the humans corrected, e.g. {"Menge": 4, "Lieferant": 1, "abgelehnt": 2}.
+    A change is compared with the version that was approved in the end.
+    """
+
+    counts: Counter = Counter()
+    open_changes: dict[tuple, dict] = {}            # step -> its first proposal
+
+    for r in records:                               # in the order they were made
+        key = (str(r.get("process_id")), r.get("step_id"))
+        human = r.get("human_action")
+
+        if EMPLOYEE_CHANGE in _hits(r):
+            if human in ("approve", "select", "edit") and key in open_changes:
+                counts.update(_changed_fields(open_changes.pop(key)["chosen_action"], r.get("final_action"))
+                              or {"ohne Unterschied"})
+            continue
+
+        if not is_proposal(r) or not r.get("corrected"):
+            continue
+        if human == "reject":
+            counts["abgelehnt"] += 1
+        elif human == "revise":
+            counts["Änderung nicht ausgeführt"] += key in open_changes      # from an earlier run
+            open_changes[key] = r
+        else:
+            counts.update(_changed_fields(r.get("chosen_action"), r.get("final_action"))
+                          or {"ohne Unterschied"})
+
+    counts["Änderung nicht ausgeführt"] += len(open_changes)
+    return {name: n for name, n in counts.most_common() if n}
+
+
 def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Rates for one group of records."""
 
     n = len(records)
     escalated = [r for r in records if r.get("decision") in ESCALATED]
-    reviewed = [r for r in records if r.get("human_action")]
+    reviews = _reviews(records)
     labelled = [r for r in records if r.get("correct") is not None]
-    auto_labelled = [r for r in labelled if r.get("decision") == "auto"]
-    esc_reviewed = [r for r in escalated if r.get("human_action")]
+    auto_labelled = [r for r in labelled if _alone(r)]
 
     return {
         "n": n,
         "auto_rate": _rate(sum(r.get("decision") == "auto" for r in records), n),
         "escalation_rate": _rate(len(escalated), n),
-        "correction_rate": _rate(sum(bool(r.get("corrected")) for r in reviewed), len(reviewed)),
-        # escalations where the human let the proposal run unchanged
+        "n_questions": sum(r.get("decision") == "needs_human" for r in records),
+        **corrections(records),
+        # approvals, also of a booking, where the human let the proposal run unchanged
         # (approve or option 1, i.e. corrected is False)
-        "unneeded_escalation_rate": _rate(
-            sum(r.get("corrected") is False for r in esc_reviewed), len(esc_reviewed)),
+        "unneeded_escalation_rate": _rate(sum(r["corrected"] is False for r in reviews), len(reviews)),
         "n_labelled": len(labelled),
         "accuracy": _rate(sum(bool(r["correct"]) for r in labelled), len(labelled)),
         # wrong actions executed without a human
         "undetected_error_rate": _rate(
             sum(not r["correct"] for r in auto_labelled), len(auto_labelled)),
-        "mean_samples": (sum(r["n_samples"] for r in records if r.get("n_samples")) /
-                         max(1, sum(1 for r in records if r.get("n_samples")))) if records else None,
+        # 0 = booked with the confidence of the draft (config.yaml submit_from_draft)
+        "mean_samples": _rate(sum(r.get("n_samples") or 0 for r in records),
+                              sum(r.get("n_samples") is not None for r in records)),
     }
 
 
@@ -117,6 +255,7 @@ def build_report(records: list[dict[str, Any]]) -> dict[str, Any]:
                      for lv in levels},
         "by_risk": {rk: summarize([r for r in records if (r.get("risk") or "?") == rk])
                     for rk in risks},
+        "corrected_fields": corrected_fields(records),
         "decisions": dict(Counter(r.get("decision") for r in records)),
         "calibration": {
             field: {
@@ -161,14 +300,45 @@ def _table(headers, rows):
 def _rate_rows(groups):
     return [
         [name, s["n"], _pct(s["auto_rate"]), _pct(s["escalation_rate"]),
-         _pct(s["correction_rate"]), _pct(s["unneeded_escalation_rate"]),
+         s["n_questions"], _pct(s["unneeded_escalation_rate"]),
          s["n_labelled"], _pct(s["accuracy"]), _pct(s["undetected_error_rate"])]
         for name, s in groups.items()
     ]
 
 
-RATE_HEADERS = ["", "n", "auto", "eskaliert", "korrigiert", "unnötig esk.",
+RATE_HEADERS = ["", "n", "auto", "eskaliert", "Rückfragen", "unnötig esk.",
                 "gelabelt", "korrekt", "unentdeckt falsch"]
+
+
+def _correction_rows(groups):
+    return [
+        [name, s["n_proposals"], s["n_reviews"], s["n_corrected"], _pct(s["correction_rate"]),
+         s["n_auto"], s["n_auto_wrong"], s["n_auto_unlabelled"],
+         _pct(s["correction_need"]) + ("*" if s["correction_need"] is not None and s["n_auto_unlabelled"] else "")]
+        for name, s in groups.items()
+    ]
+
+
+CORRECTION_HEADERS = ["", "Vorschläge", "Freigaben", "korrigiert", "Correction Rate",
+                      "autonom", "davon falsch", "ohne Label", "Korrekturbedarf"]
+
+
+LEGEND = (
+    ("eskaliert", "Freigabe-Anfragen und Rückfragen"),
+    ("Rückfragen", "Anzahl: der Agent fragt im Governance Gate nach einer fehlenden Angabe"),
+    ("unnötig esk.", "Anteil der Freigaben, die unverändert ausgeführt wurden (auch reines Buchen)"),
+    ("unentdeckt falsch", "Anteil der gelabelten autonomen Aktionen, die falsch waren"),
+)
+
+
+CORRECTION_LEGEND = (
+    ("Vorschläge", "erster Vorschlag je Schritt mit eigenem Inhalt, ohne reines Buchen"),
+    ("Freigaben", "davon von einem Menschen beurteilt (ohne Abbrechen), auch ein Entwurf erst beim Buchen"),
+    ("korrigiert", "davon geändert, andere Option gewählt oder abgelehnt"),
+    ("Correction Rate", "korrigiert / Freigaben"),
+    ("Korrekturbedarf", "(korrigiert + autonom falsch) / alle beurteilten Vorschläge: für den Vergleich der Stufen"),
+    ("*", "vorläufig, es fehlen noch Labels für autonome Aktionen"),
+)
 
 
 def render(report: dict[str, Any], filters: str = "") -> str:
@@ -189,6 +359,12 @@ def render(report: dict[str, Any], filters: str = "") -> str:
 
     out.append("\nNACH AUTONOMIESTUFE")
     out.append(_table(RATE_HEADERS, _rate_rows({"Gesamt": total, **report["by_level"]})))
+
+    out.append("\nKORREKTUREN")
+    out.append(_table(CORRECTION_HEADERS, _correction_rows({"Gesamt": total, **report["by_level"]})))
+    if report["corrected_fields"]:
+        out.append("Was korrigiert wurde: "
+                   + ", ".join(f"{name} {n}×" for name, n in report["corrected_fields"].items()))
 
     out.append("\nNACH RISIKO")
     out.append(_table(RATE_HEADERS, _rate_rows(report["by_risk"])))
@@ -215,8 +391,8 @@ def render(report: dict[str, Any], filters: str = "") -> str:
                        if rows else "keine Werte")
         out.append("\nAbweichung < 0: überkonfident, > 0: unterkonfident.")
 
-    out.append("\nLegende: unnötig esk. = eskaliert, aber unverändert ausgeführt (Freigabe oder Option 1); "
-               "unentdeckt falsch = autonom ausgeführt und falsch.")
+    out.append("\nLEGENDE")
+    out += [f"{name.ljust(19)}{text}" for name, text in (*LEGEND, *CORRECTION_LEGEND)]
     return "\n".join(out)
 
 
@@ -226,7 +402,7 @@ def add_filter_args(parser, include_read=True):
     """Filter arguments shared by report, plot and label_tool."""
 
     parser.add_argument("--level", choices=["L1", "L2", "L3"])
-    parser.add_argument("--scenario", help="Präfix der scenario_id, z. B. bp-")
+    parser.add_argument("--scenario", help="Testfall (Anfang der scenario_id), z. B. T01 oder T")
     parser.add_argument("--since", help="ab Datum, z. B. 2026-12-01")
     parser.add_argument("--risk", choices=["read", "draft", "submit", "payment"])
     parser.add_argument("--mode", choices=["single", "ensemble"],

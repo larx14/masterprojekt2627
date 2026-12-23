@@ -9,8 +9,14 @@ Answer format:
     {"action": "approve"}
     {"action": "select", "index": 1}
     {"action": "edit",   "args": {...}}
-    {"action": "reject", "comment": "..."}
+    {"action": "revise", "change": "50 Kg"}     # step is prepared again with the change
+    {"action": "reject", "comment": "..."}      # the proposal is wrong
+    {"action": "cancel", "comment": "..."}      # just stop, no judgement of the proposal
     {"action": "provide_info", "info": {...}}   # adds facts, step is prepared again
+
+revise and not edit is what the chat offers: the change runs through the
+Action Preparer and the gate again (rules, units, required fields), and the
+gate shows the new proposal on every level.
 
 An invalid answer is not an error: the node asks again
 (up to MAX_ATTEMPTS) and treats the step as rejected after that.
@@ -25,14 +31,15 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from Governance import decision_log
-from Governance.chat_format import collect_names, collect_suggestions
+from Governance.booking import judged_draft
+from Governance.chat_format import NOT_CHANGEABLE, can_change, collect_names, collect_suggestions
 from Governance.config import get_config
-from Governance.fingerprint import current_dependencies, find_reference
-from Governance.labels import label_review, same_as_proposal, winner_key
+from Governance.fingerprint import INVALID, current_dependencies, find_reference
+from Governance.labels import INVOICE_MISMATCH, label_review, same_as_proposal, was_corrected, winner_key
 from Governance.rules import has_blocking_rule_hit
 
 
-ANSWERS = ("approve", "select", "edit", "reject", "provide_info")
+ANSWERS = ("approve", "select", "edit", "revise", "reject", "cancel", "provide_info")
 MAX_ATTEMPTS = 3
 
 
@@ -50,15 +57,24 @@ def validate_answer(answer: Any, g: dict[str, Any]) -> str | None:
         g.get("decision") == "blocked"
         or has_blocking_rule_hit(g.get("rule_hits") or [])
     ):
-        if kind != "reject":
+        if kind not in ("reject", "cancel"):
             return (
                 "The action violates a non-overridable "
                 "business policy and cannot be approved."
             )
 
     # Incomplete proposals must not be executed unchanged.
-    if g.get("decision") == "needs_human" and kind in ("approve", "select"):
-        return "Information is missing: use provide_info, edit or reject."
+    if g.get("decision") == "needs_human" and kind in ("approve", "select", "revise"):
+        return "Information is missing: use provide_info, edit, reject or cancel."
+
+    if kind == "approve" and winner_key(g) == INVALID:
+        return "There is no valid proposal to approve."
+
+    if kind == "revise":
+        if not can_change(g):
+            return NOT_CHANGEABLE
+        if not isinstance(answer.get("change"), str) or not answer["change"].strip():
+            return "revise requires 'change' as text."
 
     if kind == "select":
         options = g.get("options", [])
@@ -107,6 +123,9 @@ def human_review(state: dict[str, Any]) -> dict:
         "names": collect_names(state.get("step_results")),
         # ERPNext draft of this document (if it was prepared with erp_map)
         "reference": reference,
+        # Booking a draft of this run: its confidence and its content
+        "draft": g.get("draft"),
+        "document": g.get("document"),
     }
 
     # Bei fehlenden Angaben echte Datensätze aus den Suchschritten mitgeben,
@@ -139,6 +158,14 @@ def human_review(state: dict[str, Any]) -> dict:
         action = {**proposal, "args": answer["args"]}
     elif kind == "provide_info":
         facts = {**state.get("facts", {}), **answer["info"]}
+    elif kind == "revise":
+        # Kept for the later steps too: the message of the employee still
+        # names the old value ("order 25 kg"), the change is newer.
+        known = state.get("facts") or {}
+        facts = {**known, "employee_changes": [
+            *(known.get("employee_changes") or []),
+            {"step": g.get("step_description"), "change": answer["change"].strip()},
+        ]}
 
     # Label for the calibration curve: was the agent's proposal right?
     # select is compared by cluster key (not by the number shown in the chat).
@@ -153,11 +180,12 @@ def human_review(state: dict[str, Any]) -> dict:
         ignore_fields=get_config().get("ignore_fields", []),
     )
     correct = label_review(g.get("decision"), kind, winning_key=winning,
-                           same=same, no_answer=no_answer)
+                           same=same, no_answer=no_answer, rule_hits=g.get("rule_hits"))
 
-    # corrected: the human did not let the proposal run unchanged
-    # (option 1 = the proposal, so selecting it is no correction).
-    corrected = not same
+    # corrected: the human changed or rejected the proposal (option 1 = the
+    # proposal, so selecting it is no correction). None = no judgement.
+    corrected = was_corrected(g.get("decision"), kind, same=same,
+                              no_answer=no_answer, rule_hits=g.get("rule_hits"))
 
     # The review must not fail because of the log, but the error stays visible.
     log_update_error = None
@@ -169,6 +197,14 @@ def human_review(state: dict[str, Any]) -> dict:
                 "correct": correct,
                 "final_action": action,
             }))
+            # Booking a draft: the human saw its content, the answer also judges the draft
+            draft_log_id = judged_draft(g, kind, correct)
+            if draft_log_id:
+                decision_log.update(draft_log_id, {
+                    "human_action": "approve" if correct else "reject",
+                    "corrected": not correct,
+                    "correct": correct,
+                })
         except Exception as exc:
             log_update_error = f"{type(exc).__name__}: {exc}"
 
@@ -176,14 +212,18 @@ def human_review(state: dict[str, Any]) -> dict:
     # process. Nothing is booked, the employee clarifies it with the
     # supplier and the agent waits for a corrected invoice.
     disputed = (action is None and facts is None
-                and "invoice_mismatch" in (g.get("rule_hits") or []))
+                and INVOICE_MISMATCH in (g.get("rule_hits") or []))
 
     if action is not None:
         status = "approved"
+    elif kind == "revise":
+        status = "change_requested"
     elif facts is not None:
         status = "info_provided"
     elif disputed:
         status = "invoice_disputed"
+    elif kind == "cancel":
+        status = "review_cancelled"
     else:
         status = "rejected"
 
@@ -197,6 +237,9 @@ def human_review(state: dict[str, Any]) -> dict:
                        # {"item_code": "RM-001"}); the Action Preparer applies
                        # it to this step (Agent/employee_choices.py)
                        "provided_info": answer.get("info") if kind == "provide_info" else None,
+                       # What the employee wants changed; the Action Preparer
+                       # prepares this step again with it (change_for_step)
+                       "change_request": answer["change"].strip() if kind == "revise" else None,
                        "log_update_error": log_update_error},
         "status": status,
         "history": [{
@@ -248,7 +291,7 @@ def route_after_review(
 
     if status == "approved":
         return "execute"
-    if status == "info_provided":
+    if status in ("info_provided", "change_requested"):
         return "prepare"
     if status == "invoice_disputed":
         return "wait"                  # back to the waiting point (corrected invoice)

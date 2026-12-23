@@ -13,6 +13,8 @@ from typing import Any, Literal
 from langchain_core.runnables import RunnableConfig
 
 from Governance import decision_log, rule_context
+from Governance.booking import draft_note
+from Governance.chat_format import document_content
 from Governance.confidence import score
 from Governance.config import get_config
 from Governance.fingerprint import INVALID, MISSING, current_dependencies, find_reference, fingerprint
@@ -20,8 +22,10 @@ from Governance.sampling import (
     distribution_by_model, sampling_mode, temperature_mode, votes_by_model, votes_by_temperature,
 )
 from Agent.draft_completion import complete_from_draft
+from Governance.labels import EMPLOYEE_CHANGE
 from Governance.policy import choose_for_l3, decide
 from Governance.risk import classify_risk
+from Governance.units import with_unit_factors
 from Governance.rules import check_rules,  check_business_rules, describe_hits, invoice_as_billed , get_business_warnings
 from policy.loader import (
     load_rules,
@@ -37,6 +41,20 @@ def off_playbook_escalates(rules_cfg: dict, level: str | None) -> bool:
     if isinstance(value, (list, tuple, set)):
         return str(level) in {str(v) for v in value}
     return bool(value)
+
+def changed_by_employee(state: dict[str, Any], step_id: str | None) -> bool:
+    """
+    The employee wanted the last proposal of this step changed (human_review:
+    revise). The new proposal is shown on every level, also if all samples
+    agree: only the employee knows whether the change was understood.
+    """
+    last = state.get("governance") or {}
+    if not step_id or last.get("step_id") != step_id:
+        return False
+    # provide_info: the agent had to ask something about the change first
+    return last.get("human_action") == "revise" or (
+        last.get("human_action") == "provide_info" and EMPLOYEE_CHANGE in (last.get("rule_hits") or []))
+
 
 def _mapped_reference(state: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
     """
@@ -104,7 +122,17 @@ def governance_gate(
     reference = _mapped_reference(state, candidates)
     candidates = [complete_from_draft(c, reference) for c in candidates]
 
+    # Conversion factor of every item row: the samples are compared in stock
+    # units (25 Kg = 1 Bag, but 25 Kg != 25 Bag).
+    candidates = with_unit_factors(candidates, rule_context.get_source().get_doc)
+
     scored = score(candidates, cfg.get("ignore_fields", []), reference)
+
+    # Booking a draft of this run: nothing was sampled, the confidence of the
+    # draft counts (Governance/booking.py).
+    draft = candidates[0].get("draft")
+    if draft:
+        scored = {**scored, "conf_consistency": draft["confidence"], "n": 0, "draft": draft}
     level = state.get("autonomy_level") or cfg["default_autonomy_level"]
 
     # L3 decides itself: the largest executable variant instead of a
@@ -229,9 +257,13 @@ def governance_gate(
     # Planner: off_playbook) is not tried and tested: a human approves it.
     if step.get("off_playbook") and risk != "read" and off_playbook_escalates(rules_cfg, level):
         rule_hits.append("off_playbook")
+    if risk != "read" and changed_by_employee(state, step_id):
+        rule_hits.append(EMPLOYEE_CHANGE)
     rule_details = describe_hits(rule_hits, ctx.action,
                                  {**ctx.facts, "rule_data_error": ctx.error}, rules_cfg)
     decision, reason, threshold = decide(scored, risk, rule_hits, level, cfg)
+    if draft:
+        reason = f"{reason} {draft_note(draft)}"
 
     # Adaptive sampling: ask the preparer for more candidates.
     if decision == "more_samples":
@@ -257,14 +289,14 @@ def governance_gate(
     chosen = _action(representative, step_id)
     options = [{
         "index": 0, "key": scored["winner_key"], "executable": True,
-        "votes": f"{scored['clusters'][0]['count']}/{scored['n']}",
+        "votes": None if draft else f"{scored['clusters'][0]['count']}/{scored['n']}",
         "action": chosen, "missing_info": [],
     }] if billed_only else [
         {
             "index": i,
             "key": c["key"],
             "executable": c["key"] not in (MISSING, INVALID),
-            "votes": f"{c['count']}/{scored['n']}",
+            "votes": None if draft else f"{c['count']}/{scored['n']}",
             "action": _action(c["representative"], step_id),
             "missing_info": c["representative"].get("missing_info", []),
         }
@@ -291,19 +323,21 @@ def governance_gate(
         "instruction": state.get("instruction"),
         "step_description": step.get("description"),
         "n_samples": scored["n"],
-        "distribution": distribution_by_model(scored["distribution"], candidates, keys),
+        # Booking a draft of this run: no measurement of its own (n_samples 0,
+        # no votes, no confidence), the reason names the one of the draft
+        "distribution": [] if draft else distribution_by_model(scored["distribution"], candidates, keys),
         # Switch single / ensemble (config.yaml sampling.mode) and which
         # model voted for the winning action, for comparing calibration
         "sampling_mode": sampling_mode(cfg),
-        "sample_models": votes_by_model(candidates, keys, scored["winner_key"]),
+        "sample_models": None if draft else votes_by_model(candidates, keys, scored["winner_key"]),
         # Switch fixed / monte_carlo (config.yaml sampling.temperature_mode) and
         # which temperature voted for the winning action, see sql/013
         "temperature_mode": temperature_mode(cfg),
-        "sample_temperatures": votes_by_temperature(candidates, keys, scored["winner_key"]),
+        "sample_temperatures": None if draft else votes_by_temperature(candidates, keys, scored["winner_key"]),
         # In or outside the process playbook (Planner), for the evaluation
         "playbook_fit": state.get("playbook_fit") or None,
         "off_playbook": bool(step.get("off_playbook")),
-        "conf_consistency": scored["conf_consistency"],
+        "conf_consistency": None if draft else scored["conf_consistency"],
         "conf_verbal": scored["conf_verbal"],
         "threshold": threshold,
         "rule_hits": rule_hits,
@@ -335,6 +369,9 @@ def governance_gate(
             "rule_data_error": ctx.error,
             "rules_checked_at_creation": ctx.checked_at_creation,
             "business_warnings": business_warnings,
+            # For the approval: what is booked and how sure the draft was
+            "draft": draft,
+            "document": document_content(ctx.document) if draft and ctx.document else None,
         },
         "missing_info": missing,
         "n_requested": 0,

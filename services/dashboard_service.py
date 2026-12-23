@@ -7,6 +7,8 @@ state of every chat (ActivityService). Aggregation in Python: the tables
 are small, and the logic stays testable without a database.
 
     DashboardService.overview(days=30, level=None)   KPIs, processes, charts
+                             tests=True              only the test cases T01, T02 ...
+                                                     (Governance/scenario.py)
     DashboardService.process_detail(process_id)      one process: decisions,
                                                      documents, invoices, log
 """
@@ -17,13 +19,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from config.db_connection import db
+from Governance.scenario import split_name
 
 
 DECISION_FIELDS = (
     "id", "created_at", "process_id", "step_id", "tool", "risk", "autonomy_level",
     "n_samples", "conf_consistency", "threshold", "rule_hits", "decision", "reason",
     "chosen_action", "human_action", "corrected", "correct", "step_description",
-    "sampling_mode", "sample_models", "distribution",
+    "sampling_mode", "sample_models", "distribution", "conf_verbal",
+    "final_action",
 )
 SPECIAL_KEYS = {"MISSING": "missing", "INVALID": "invalid"}   # Governance/fingerprint.py
 MAX_VARIANTS = 6
@@ -67,7 +71,7 @@ def _decision(row: tuple, with_variants: bool = False) -> dict[str, Any]:
     for key in ("id", "process_id"):
         d[key] = str(d[key]) if d.get(key) is not None else None
     d["created_at"] = _iso(d["created_at"])
-    for key in ("rule_hits", "chosen_action", "sample_models"):
+    for key in ("rule_hits", "chosen_action", "final_action", "sample_models"):
         d[key] = _json(d.get(key))
     d["sampling_mode"] = d.get("sampling_mode") or "single"
     distribution = _json(d.pop("distribution", None))
@@ -188,6 +192,68 @@ def calibration_bins(decisions: list[dict[str, Any]], bins: int = 5) -> list[dic
     return result
 
 
+def calibration_curve(records: list[dict[str, Any]], key: str, field: str = "conf_consistency",
+                      threshold: float | None = None) -> dict[str, Any]:
+    """
+    One panel of the calibration card: the same numbers as Governance/plot.py
+    (consistency at its exact values, self-assessment in tenth bins), with a
+    95 % interval (low, high) per point.
+    """
+
+    from Governance.calibration import auroc, binning_for, bins_for, brier, ece, wilson
+
+    labelled = [d for d in records if d.get("correct") is not None
+                and isinstance(d.get(field), (int, float))]
+    rounded = lambda v: round(v, 3) if v is not None else None
+    points = []
+    for b in bins_for(labelled, field):
+        low, high = wilson(b["accuracy"], b["count"])
+        points.append({"confidence": rounded(b["mean_confidence"]), "accuracy": rounded(b["accuracy"]),
+                       "n": b["count"], "low": rounded(low), "high": rounded(high)})
+    return {
+        "key": key,
+        "n": len(labelled),
+        "accuracy": _rate(sum(1 for d in labelled if d["correct"]), len(labelled)),
+        "ece": rounded(ece(labelled, field, binning=binning_for(field))),
+        "brier": rounded(brier(labelled, field)),
+        "auroc": rounded(auroc(labelled, field)),
+        "threshold": threshold if threshold is not None and 0 < threshold <= 1 else None,
+        "points": points,
+    }
+
+
+def calibration_views(writes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The views of the calibration card: all decisions, per risk class, per sampling mode."""
+
+    from Governance.config import get_config
+
+    thresholds = get_config()["thresholds"]
+    return {
+        "all": [calibration_curve(writes, "conf_consistency"),
+                calibration_curve(writes, "conf_verbal", "conf_verbal")],
+        "risk": [calibration_curve([d for d in writes if d.get("risk") == risk], risk,
+                                   threshold=thresholds.get(risk))
+                 for risk in ("draft", "submit", "payment")],
+        "mode": [calibration_curve([d for d in writes if d.get("sampling_mode") == mode], mode)
+                 for mode in ("single", "ensemble")],
+    }
+
+
+def correction_view(writes: list[dict[str, Any]]) -> dict[str, Any]:
+    """
+    The card "Correction Rate": the same numbers as python -m Governance.report
+    (definition there), in total and per autonomy level. writes: newest first.
+    """
+
+    from Governance.report import corrected_fields, corrections
+
+    return {
+        "all": corrections(writes),
+        "by_level": {lvl: corrections([d for d in writes if d.get("autonomy_level") == lvl]) for lvl in LEVELS},
+        "fields": corrected_fields(writes[::-1]),            # needs the order they were made in
+    }
+
+
 # ------------------------------------------------------------ analysis (tab "Auswertung")
 # RQ1: Is the confidence a reliable indicator of correctness?
 # RQ2: How do the autonomy levels affect success and human intervention?
@@ -204,6 +270,8 @@ def escalation_reason(d: dict[str, Any]) -> str | None:
     if d.get("decision") != "escalate":
         return None
     reason = d.get("reason") or ""
+    if d.get("rule_hits") == ["employee_change"]:
+        return "employee_change"
     if d.get("rule_hits"):
         return "hard_rule"
     if reason.startswith("L1"):
@@ -303,7 +371,8 @@ def analysis(writes: list[dict[str, Any]]) -> dict[str, Any]:
         own = [d for d in writes if d.get("autonomy_level") == lvl]
         own_labelled = [d for d in own if d.get("correct") is not None]
         auto = [d for d in own if d.get("decision") == "auto"]
-        auto_labelled = [d for d in auto if d.get("correct") is not None]
+        # Without the drafts a human judged when they were booked (Governance/booking.py)
+        auto_labelled = [d for d in auto if d.get("correct") is not None and not d.get("human_action")]
         escalated = [d for d in own if d.get("decision") in ESCALATED]
         procs = {d.get("process_id") for d in own}
         procs_with_human = {d.get("process_id") for d in escalated}
@@ -383,7 +452,7 @@ def _state(process_id: str) -> str:
 class DashboardService:
 
     @staticmethod
-    def overview(days: int = 30, level: str | None = None) -> dict[str, Any]:
+    def overview(days: int = 30, level: str | None = None, tests: bool = False) -> dict[str, Any]:
         since = datetime.now(timezone.utc) - timedelta(days=max(1, days))
 
         processes = [{
@@ -395,11 +464,14 @@ class DashboardService:
             "FROM public.process_list ORDER BY created_at DESC")]
         if level:
             processes = [p for p in processes if p["autonomy_level"] == level]
+        if tests:
+            processes = [p for p in processes if (split_name(p["name"])[0] or "").startswith("T")]
         ids = {p["id"] for p in processes}
 
         decisions = [d for d in (_decision(r) for r in _rows(
             f"SELECT {', '.join(DECISION_FIELDS)} FROM public.decision_log "
-            "WHERE created_at >= %s ORDER BY created_at DESC LIMIT 5000", (since,)))
+            f"WHERE created_at >= %s {'AND scenario_id LIKE %s ' if tests else ''}"
+            "ORDER BY created_at DESC LIMIT 5000", (since, "T%") if tests else (since,)))
             if not level or d.get("autonomy_level") == level]
 
         documents = defaultdict(list)
@@ -415,7 +487,9 @@ class DashboardService:
                             "FROM public.chat_messages ORDER BY process_id, created_at DESC, id DESC")}
 
         invoices = Counter(r[0] for r in _rows(
-            "SELECT status FROM public.inbound_invoices WHERE received_at >= %s", (since,),
+            "SELECT status FROM public.inbound_invoices WHERE received_at >= %s"
+            + (" AND process_id::text = ANY(%s)" if tests else ""),
+            (since, list(ids)) if tests else (since,),
             table="public.inbound_invoices"))
 
         # per process
@@ -448,7 +522,7 @@ class DashboardService:
 
         states = Counter(p["state"] for p in processes)
         return {
-            "filters": {"days": days, "level": level},
+            "filters": {"days": days, "level": level, "tests": tests},
             "kpis": {
                 "processes": len(processes),
                 "active": sum(1 for p in processes if p["status"] == "ACTIVE"),
@@ -474,6 +548,8 @@ class DashboardService:
                 "rule_hits": dict(Counter(hit for d in writes for hit in (d.get("rule_hits") or []))),
                 "calibration": {mode: calibration_bins([d for d in writes if d["sampling_mode"] == mode])
                                 for mode in ("single", "ensemble")},
+                "calibration_views": calibration_views(writes),
+                "corrections": correction_view(writes),
             },
             "analysis": analysis(writes),
             "processes": processes,

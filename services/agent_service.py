@@ -22,6 +22,7 @@ from Agent.texts import t
 from Agent.waiting import format_wait, quick_replies
 from config.load_variables import CHAT_PROGRESS
 from Governance.chat_format import format_escalation
+from Governance.scenario import split_name
 from config.db_connection import db
 from services import material_supply  # noqa: F401  (registers the event "materials_available")
 from services.activity_service import ActivityService
@@ -57,8 +58,8 @@ NODE_TEXTS = {
 #   - history     appended per run (operator.add)
 #   - facts       answers and notes of the employee
 #   - documents   documents created in this chat (evaluator)
-# chat_history, process_context, autonomy_level and playbook_id are set
-# fresh for every run (_load_context, select_for_run).
+# chat_history, process_context, autonomy_level, scenario_id and playbook_id
+# are set fresh for every run (_load_context, select_for_run).
 RESET_FIELDS = {
     "situation": {},
     "playbook_fit": "",
@@ -194,6 +195,27 @@ MAX_HISTORY = 20
 PROGRESS_PREFIXES = ("✓ ", "✗ ")
 
 
+def _process_fields(process) -> dict:
+    """
+    State fields from the row of process_list:
+    (id, name, description, status, created_at, autonomy_level, ...).
+
+    "T01 Filiale Werden" is a test run (Governance/scenario.py): the number
+    goes into the decision log, the LLM gets the name without it.
+    """
+
+    scenario_id, name = split_name(process[1] if process else None)
+
+    return {
+        "process_context": {
+            "name": name,
+            "description": process[2] if process else None,
+        },
+        "autonomy_level": (process[5] if process else None) or "L1",
+        "scenario_id": scenario_id,
+    }
+
+
 def _load_context(process_id: str | None) -> dict:
     """Chatverlauf und Prozessdaten für den State laden."""
 
@@ -218,16 +240,9 @@ def _load_context(process_id: str | None) -> dict:
     # (wurde vor dem Start schon gespeichert) und steckt bereits in "instruction".
     history = [{"role": r[0], "content": r[1]} for r in reversed(rows)][:-1]
 
-    process = ProcessService.get_process(process_id)
-    # get_process: (id, name, description, status, created_at, autonomy_level)
-
     return {
         "chat_history": history,
-        "process_context": {
-            "name": process[1] if process else None,
-            "description": process[2] if process else None,
-        },
-        "autonomy_level": (process[5] if process else None) or "L1",
+        **_process_fields(ProcessService.get_process(process_id)),
     }
 
 

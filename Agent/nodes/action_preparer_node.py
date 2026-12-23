@@ -21,8 +21,9 @@ from config import clock
 from config.llm_connection import MODEL, get_chat_model, get_deepseek, structured_client
 
 from Agent.context import format_documents, format_facts
-from Agent.employee_choices import apply_choices, choices_for_step, choices_from_candidates
+from Agent.employee_choices import apply_choices, change_for_step, choices_for_step, choices_from_candidates
 from Agent.playbooks import playbook_choices, playbook_defaults, playbook_for_state
+from Governance.booking import draft_to_submit
 from Governance.config import get_config
 from Governance.risk import initial_samples
 from Governance.sampling import model_spec, plan_models, plan_temperatures
@@ -45,11 +46,16 @@ TOOL SPECIFICATION:
 
 KNOWN FACTS (confirmed by the employee; "employee_notes" holds what the
 employee wrote when confirming an event, e.g. a received quantity or an
-invoice number; "invoice" is the supplier's invoice received by e-mail):
+invoice number; "invoice" is the supplier's invoice received by e-mail;
+"employee_changes" are changes the employee asked for when approving a step):
 {facts}
 
 EMPLOYEE CHOICES FOR THIS STEP (picked from a list, binding):
 {employee_choices}
+
+CHANGE REQUESTED FOR THIS STEP (the employee saw previous_proposal and wants
+it changed, binding):
+{employee_change}
 
 COMPANY DEFAULTS (process playbook):
 {defaults}
@@ -73,7 +79,11 @@ RULES:
    do not evaluate conditions, do not change the plan.
 2. Where values come from, in this order:
    a) EMPLOYEE CHOICES and values the employee named (message, KNOWN
-      FACTS, employee_notes) always win;
+      FACTS, employee_notes) always win. A CHANGE REQUESTED and
+      employee_changes are newer than the message, the goal and the text of
+      the step: they win over them, in this step and in the later ones
+      (e.g. a changed quantity). With a CHANGE REQUESTED keep every other
+      value of previous_proposal;
    b) results of previous steps and DOCUMENTS OF THIS PROCESS;
    c) COMPANY DEFAULTS;
    d) CHOICE RULES (e.g. the item ordered most often, the cheapest
@@ -368,6 +378,28 @@ def _effective_temperature(model: str, temperature: float | None, cfg: dict[str,
     return temperature if supports else None
 
 
+def booking_candidate(
+    draft: dict[str, Any],
+    tool_name: str,
+    parameters: dict[str, str],
+) -> dict[str, Any] | None:
+    """The one candidate for booking a draft of this run (Governance/booking.py)."""
+
+    args = {"doctype": draft["doctype"], "name": draft["name"]}
+    if validate_arguments(args, parameters):
+        return None
+    return {
+        "tool": tool_name,
+        "args": args,
+        "missing_info": [],
+        "valid": True,
+        "errors": [],
+        "reason": "The draft created in this run.",
+        "confidence": None,
+        "draft": draft,                    # its confidence counts in the gate
+    }
+
+
 def action_preparer(state: PlanningState) -> dict[str, Any]:
     """
     Generate action candidates for the current plan step.
@@ -451,6 +483,17 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
             "sampling request."
         )
     else:
+        # Booking a draft of this run: nothing to decide, no model is asked
+        draft = draft_to_submit(state) if sampling.get("submit_from_draft") else None
+        candidate = booking_candidate(draft, tool_name, parameters) if draft else None
+        if candidate:
+            return {
+                "candidates": [candidate],
+                "n_requested": 0,
+                "prepared_action": {},
+                "status": "action_prepared",
+                "history": [make_event("booking_prepared", step_id=step["id"], document=draft["name"])],
+            }
         n = initial_samples(selected_tool, cfg)
 
     max_samples = int(sampling["n_max"])
@@ -485,6 +528,9 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         or choices_from_candidates(existing)
     )
 
+    # The employee wants the last proposal of this step changed ("change: 50 Kg")
+    employee_change = change_for_step(state, step.get("id"))
+
     prompt = ACTION_PREPARER_PROMPT.format(
         instruction=state.get("instruction", ""),
         goal=state.get("goal", ""),
@@ -492,6 +538,7 @@ def action_preparer(state: PlanningState) -> dict[str, Any]:
         tool=_dump(selected_tool),
         facts=format_facts(state),
         employee_choices=_dump(employee_choices) if employee_choices else "None",
+        employee_change=_dump(employee_change) if employee_change else "None",
         defaults=_dump(playbook_defaults(playbook)) if playbook else "None",
         choices=_dump(choices) if choices else "None",
         documents=format_documents(state),

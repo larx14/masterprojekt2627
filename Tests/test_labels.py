@@ -6,7 +6,7 @@ No LLM, ERPNext or database connection is required.
 import pytest
 
 from Governance.fingerprint import INVALID, MISSING
-from Governance.labels import label_from_log, label_review, same_as_proposal, winner_key
+from Governance.labels import label_from_log, label_review, same_as_proposal, was_corrected, winner_key
 
 
 def action(supplier="Mühle Schmidt", qty=50, remarks=None):
@@ -25,7 +25,10 @@ def action(supplier="Mühle Schmidt", qty=50, remarks=None):
     ("escalate", "select", False, False),     # another option
     ("escalate", "edit", True, True),         # edit without business change
     ("escalate", "edit", False, False),
+    ("escalate", "revise", False, False),     # change: 50 Kg
     ("escalate", "reject", False, False),
+    ("escalate", "cancel", False, None),      # just stopped, no judgement
+    ("needs_human", "cancel", False, None),
     ("escalate", "provide_info", False, False),
     ("needs_human", "provide_info", False, True),
     ("needs_human", "edit", False, True),
@@ -35,6 +38,29 @@ def action(supplier="Mühle Schmidt", qty=50, remarks=None):
 ])
 def test_label_review(decision, human, same, expected):
     assert label_review(decision, human, winning_key="k1", same=same) is expected
+
+
+@pytest.mark.parametrize("decision, human, same, expected", [
+    ("escalate", "approve", True, False),
+    ("escalate", "select", True, False),
+    ("escalate", "select", False, True),
+    ("escalate", "edit", False, True),
+    ("escalate", "revise", False, True),
+    ("escalate", "reject", False, True),
+    ("escalate", "cancel", False, None),
+    ("needs_human", "provide_info", False, None),
+    ("needs_human", "reject", False, None),
+    ("escalate", None, False, None),
+])
+def test_was_corrected(decision, human, same, expected):
+    assert was_corrected(decision, human, same=same) is expected
+    assert was_corrected(decision, human, same=same, no_answer=True) is None
+
+
+def test_a_wrong_supplier_invoice_is_no_mistake_of_the_agent():
+    for human, same in (("reject", False), ("cancel", False), ("approve", True)):
+        assert was_corrected("escalate", human, same=same, rule_hits=["invoice_mismatch"]) is None
+        assert label_review("escalate", human, same=same, winning_key="k1", rule_hits=["invoice_mismatch"]) is None
 
 
 def test_no_valid_answer_gives_no_label():
@@ -98,6 +124,9 @@ def test_label_from_log():
     assert label_from_log(log_row("select", action())) is True
     assert label_from_log(log_row("select", action(supplier="Bio-Mühle"))) is False
     assert label_from_log(log_row("reject")) is False
+    assert label_from_log(log_row("revise")) is False
+    assert label_from_log(log_row("cancel")) is None
+    assert label_from_log({**log_row("reject"), "rule_hits": ["invoice_mismatch"]}) is None
     assert label_from_log(log_row("provide_info", decision="needs_human", winner=MISSING)) is True
     assert label_from_log(log_row(None)) is None
     assert label_from_log(log_row("approve", action(), winner=INVALID)) is False

@@ -17,6 +17,16 @@ sampling:
   n_max: 10           # Obergrenze beim adaptiven Nachsampeln
   temperature: 0.7    # Temperatur für den Action-Preparer beim Sampeln (temperature_mode: fixed)
 
+  # Umschalter für das Buchen (erp_submit) eines Entwurfs aus demselben Lauf:
+  #   true  = kein Modell wird gefragt, es gilt die Konfidenz des Entwurfs
+  #           (erp_create, nach einer Änderung mit erp_update der niedrigere Wert).
+  #           Auf L2 zählt dafür die Schwelle submit; hat ein Mensch den Entwurf
+  #           freigegeben, gilt das auch fürs Buchen (außer bei Zahlungen).
+  #           Im Decision Log: n_samples 0, conf_consistency leer, der Wert steht in reason.
+  #   false = wie jede andere Aktion mit eigenen Samples
+  # Ohne eindeutigen Entwurf aus diesem Lauf ("buche MAT-MR-...") immer mit Samples.
+  submit_from_draft: true
+
   # Umschalter für die Temperatur der Samples (Action Preparer):
   #   fixed       = jedes Sample mit "temperature" (oben)
   #   monte_carlo = jedes Sample mit eigener Temperatur aus monte_carlo_temperatures

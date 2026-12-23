@@ -150,7 +150,7 @@ def test_l1_escalates_and_reject_stops(log):
     assert "step_results" not in result or not result["step_results"]
     (record,) = log.records.values()
     assert record["human_action"] == "reject"
-    assert record["correct"] is False
+    assert record["correct"] is False and record["corrected"] is True
 
 
 def test_missing_info_asks_human_and_prepares_again(log):
@@ -173,6 +173,7 @@ def test_missing_info_asks_human_and_prepares_again(log):
     assert decisions == ["needs_human", "auto"]
     first, second = log.records.values()
     assert first["correct"] is True            # asking was justified
+    assert first["corrected"] is None          # a question is no proposal that was corrected
     assert "correct" not in second             # auto: labelled later (label_tool)
 
 
@@ -221,7 +222,7 @@ def test_no_valid_answer_gives_no_label(log):
     assert result["status"] == "rejected"
     (record,) = log.records.values()
     assert record["human_action"] == "reject"
-    assert record["correct"] is None
+    assert record["correct"] is None and record["corrected"] is None
 
 
 def test_log_contains_context_for_labelling(log):

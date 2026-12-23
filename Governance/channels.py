@@ -25,13 +25,17 @@ class ConsoleChannel(EscalationChannel):
     def ask(self, payload):
         print("\n=== ESKALATION ===")
         print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
-        print("Optionen: approve | select <index> | reject")
+        print("Optionen: approve | select <index> | change <was> | reject | cancel")
         raw = input("> ").strip().split()
 
         if not raw or raw[0] == "approve":
             return {"action": "approve"}
         if raw[0] == "select" and len(raw) > 1:
             return {"action": "select", "index": int(raw[1])}
+        if raw[0] == "change":
+            return {"action": "revise", "change": " ".join(raw[1:])}
+        if raw[0] == "cancel":
+            return {"action": "cancel", "comment": " ".join(raw[1:])}
         return {"action": "reject", "comment": " ".join(raw[1:])}
 
 

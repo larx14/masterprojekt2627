@@ -15,9 +15,9 @@ router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 
 @router.get("")
-def overview(days: int = 30, level: Literal["L1", "L2", "L3"] | None = None):
+def overview(days: int = 30, level: Literal["L1", "L2", "L3"] | None = None, tests: bool = False):
     try:
-        return DashboardService.overview(days=days, level=level)
+        return DashboardService.overview(days=days, level=level, tests=tests)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Dashboard could not be loaded: {e}")
 

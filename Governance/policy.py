@@ -139,6 +139,9 @@ def decide(
 
     Non-overridable business constraints prevent execution
     independently of confidence and autonomy level.
+
+    scored["draft"]: booking a draft of this run (Governance/booking.py). The
+    confidence is the one of the draft, there are no samples to add.
     """
 
     if level not in AUTONOMY_LEVELS:
@@ -148,6 +151,7 @@ def decide(
     conf = scored["conf_consistency"]
     n = scored["n"]
     n_max = int(cfg["sampling"]["n_max"])
+    draft = scored.get("draft")
 
     # 1. Read-only actions are always allowed.
     if risk == "read":
@@ -163,7 +167,7 @@ def decide(
 
     # 2. Adaptive sampling: disagreement -> sample more first.
     # Done on every level so calibration data is comparable.
-    if conf < 1.0 and n < n_max:
+    if conf < 1.0 and n < n_max and not draft:
         return (
             "more_samples",
             f"{scored['n_clusters']} variants in {n} samples.",
@@ -213,7 +217,7 @@ def decide(
                 threshold,
             )
 
-        if scored.get("l3_choice") or conf < 1.0:
+        if scored.get("l3_choice") or (conf < 1.0 and not draft):
             return (
                 "auto",
                 "L3: own decision for the largest executable "
@@ -229,6 +233,10 @@ def decide(
             "Tie between the two largest variants.",
             threshold,
         )
+
+    # A human saw and approved the content. Payments are always asked.
+    if draft and draft["approved"] and risk != "payment":
+        return "auto", "The draft was approved by a human.", threshold
 
     if conf >= threshold:
         return (

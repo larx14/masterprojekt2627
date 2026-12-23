@@ -213,11 +213,12 @@ def document(sid, stage, doctype, source=None, after=(), when=None):
 
 class Robot:
     """plans: {playbook_id: [PlanStep]}, answers: {step id: args or function(ctx) -> args}
-    with ctx.name(step id), ctx.draft(step id), ctx.message, ctx.facts. Without an
+    with ctx.name(step id), ctx.draft(step id), ctx.message, ctx.facts, ctx.change, ctx.sample. Without an
     answer: submit the document of the step before, or copy the draft of ERPNext."""
 
     def __init__(self, plans, answers):
         self.plans, self.answers = plans, answers
+        self.asked = []                          # step ids the Action Preparer asked the models about
 
     # ---- Planner
     def with_structured_output(self, *args, **kwargs):
@@ -235,18 +236,21 @@ class Robot:
             return prompts[0].split(begin)[1].split(end)[0]
 
         current = json.loads(part("CURRENT PLAN STEP:", "TOOL SPECIFICATION:"))
+        self.asked.append(current["id"])
         results = json.loads(part("RESULTS OF PREVIOUS STEPS:", "\n\nTODAY"))
         ctx = SimpleNamespace(
             name=lambda sid: results[sid]["result"]["name"],
             draft=lambda sid: deepcopy(results[sid]["result"]["data"]),
             message=part("EMPLOYEE MESSAGE:", "BUSINESS GOAL:"),
-            facts=part("KNOWN FACTS (", "EMPLOYEE CHOICES FOR"))
+            facts=part("KNOWN FACTS (", "EMPLOYEE CHOICES FOR"),
+            change=part("CHANGE REQUESTED FOR THIS STEP", "COMPANY DEFAULTS ("))
         return [{"parsed": PreparedAction(tool=current["tool"], args=self._args(current, ctx, i),
                                           reason="r", confidence=0.9), "parsing_error": None}
                 for i in range(len(prompts))]
 
     def _args(self, current, ctx, sample):
         own, before = self.answers.get(current["id"]), (current["depends_on"] or [None])[0]
+        ctx.sample = sample                      # 0-4, to let the models disagree
         if own is not None:
             return own(ctx) if callable(own) else deepcopy(own)
         doctype = current["description"].removeprefix("Submit the ").removeprefix("Create the ")
@@ -300,8 +304,7 @@ class Office:
         graph = build_planning_graph(checkpointer=MemorySaver())
         monkeypatch.setattr(agent_service, "get_graph", lambda: graph)
         monkeypatch.setattr(agent_service, "_load_context", lambda pid: {
-            "chat_history": [], "process_context": {k: self.processes[pid][k] for k in ("name", "description")},
-            "autonomy_level": self.processes[pid]["level"]})
+            "chat_history": [], **agent_service._process_fields(self.row(pid))})
 
         def create_goal_process(process_name, goal_key, description=None, autonomy_level="L1"):
             if goal_key in self.goals:
@@ -338,6 +341,11 @@ class Office:
         self.processes[pid] = {"name": name, "description": description, "level": level or self.level}
         self.chats[pid] = []
         return pid
+
+    def row(self, pid):
+        """Like ProcessService.get_process."""
+        p = self.processes[pid]
+        return (pid, p["name"], p["description"], "ACTIVE", None, p["level"], "human")
 
     def work(self):
         """Everything the server does in the background until all processes wait."""

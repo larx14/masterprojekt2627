@@ -11,11 +11,17 @@ again (bug seen on 04.12.: "1" and "RM-001" were not taken).
 apply_choices() makes the choice deterministic: a sample that reports only
 chosen fields as missing gets the chosen value where its proposal has none
 and no longer counts as missing. Values a sample set itself are kept.
+
+change_for_step() is the other kind of answer: the employee saw a complete
+proposal and wants something different ("change: 50 Kg").
 """
 
 import copy
 import re
 from typing import Any
+
+from Governance.fingerprint import INVALID
+from Governance.labels import winner_key
 
 # Fields the employee can pick from a suggestion list (Governance/chat_format.py)
 CHOICE_FIELDS = ("item_code", "item", "supplier", "warehouse", "set_warehouse",
@@ -38,6 +44,20 @@ def choices_for_step(state: dict[str, Any], step_id: str | None) -> dict[str, st
         if key in CHOICE_FIELDS and isinstance(value, str) and value.strip():
             result[ALIASES.get(key, key)] = value.strip()
     return result
+
+
+def change_for_step(state: dict[str, Any], step_id: str | None) -> dict[str, Any] | None:
+    """
+    {"change": "50 Kg", "previous_proposal": {...}} if the employee wants
+    this step changed (human_review: revise), else None.
+    """
+
+    g = state.get("governance") or {}
+    if not step_id or g.get("step_id") != step_id or g.get("human_action") != "revise":
+        return None
+
+    proposal = {} if winner_key(g) == INVALID else g.get("proposal") or {}
+    return {"change": g.get("change_request"), "previous_proposal": proposal.get("args") or None}
 
 
 def choices_from_candidates(candidates: list[dict[str, Any]] | None) -> dict[str, str]:

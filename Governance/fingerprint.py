@@ -10,6 +10,9 @@ import re
 from typing import Any, Iterable
 
 
+from Governance.units import positive
+
+
 MISSING = "MISSING"
 INVALID = "INVALID"
 
@@ -142,6 +145,39 @@ def _dates_once(data: Any) -> Any:
     return result
 
 
+# Prices per unit of an item row
+UNIT_PRICES = ("rate", "price_list_rate")
+
+
+def in_stock_units(data: Any, factors: list[float | None] | None = None) -> Any:
+    """
+    The item rows in stock units: quantity x factor, price / factor, so
+    25 Kg = 1 Bag, but 25 Kg != 25 Bag (Governance/units.py).
+
+    factors: one per row (from the gate), else the conversion_factor of the
+    row. Without a known factor the unit itself stays part of the decision.
+    """
+
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return data
+
+    rows = []
+    for i, row in enumerate(data["items"]):
+        if isinstance(row, dict):
+            row = dict(row)
+            factor = factors[i] if factors and i < len(factors) else row.get("conversion_factor")
+            if positive(factor):
+                if positive(row.get("qty")):
+                    row["qty"] = row["qty"] * factor
+                for key in UNIT_PRICES:
+                    if positive(row.get(key)):
+                        row[key] = row[key] / factor
+            elif row.get("uom"):
+                row["unknown_unit"] = row["uom"]
+        rows.append(row)
+    return {**data, "items": rows}
+
+
 def fingerprint(
     candidate: dict[str, Any],
     ignore_fields: Iterable[str] = (),
@@ -162,7 +198,8 @@ def fingerprint(
 
     args = candidate.get("args", {})
     if isinstance(args, dict) and isinstance(args.get("data"), dict):
-        data = strip_reference(args["data"], reference) if reference else _dates_once(args["data"])
+        data = in_stock_units(args["data"], candidate.get("unit_factors"))
+        data = strip_reference(data, in_stock_units(reference)) if reference else _dates_once(data)
         args = {**args, "data": data}
 
     key = {

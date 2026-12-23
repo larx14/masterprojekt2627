@@ -19,6 +19,7 @@ from typing import Any
 
 from Governance.config import get_config
 from Governance.fingerprint import strip_reference
+from Governance.labels import EMPLOYEE_CHANGE, INVOICE_MISMATCH
 from Governance.rules import action_amount, format_eur
 
 
@@ -40,7 +41,13 @@ RULE_LABELS = {
     "below_cost": "sales price below cost",
     "cancel_document": "cancelling a booked document",
     "invoice_mismatch": "invoice does not match order and receipt",
+    EMPLOYEE_CHANGE: "changed by the employee",
 }
+
+# Steps that only name an existing document: there is no content to change.
+NAMES_A_DOCUMENT = ("erp_submit", "erp_cancel", "erp_delete", "mail_send")
+NOT_CHANGEABLE = ("This step cannot be changed here. Reject it and tell me afterwards "
+                  "what should be different.")
 
 LEVEL_LABELS = {
     "L1": "every change needs approval",
@@ -127,6 +134,7 @@ FIELD_LABELS = {
     "transaction_date": "Date",
     "name": "Document",
     "schedule_date": "Required by",
+    "production_item": "Item",
     "posting_date": "Posting date",
     "due_date": "Due date",
     "warehouse": "Warehouse",
@@ -145,6 +153,8 @@ FIELD_LABELS = {
     "reference_doctype": "Document type",
     "reference_name": "Document",
     "allocated_amount": "Allocated",
+    "s_warehouse": "From warehouse",
+    "t_warehouse": "To warehouse",
 }
 
 # Technical fields without meaning for a human (row IDs, exchange rates
@@ -154,6 +164,7 @@ _TECHNICAL_FIELDS = {
     "paid_from_account_currency", "paid_to_account_currency", "exchange_rate",
 }
 _TECHNICAL_SUFFIXES = ("_item", "_detail")  # e.g. material_request_item, pr_detail
+_NOT_TECHNICAL = {"production_item"}         # the product of a Work Order, no row ID
 
 # Fields that hold the readable name of a record
 NAME_FIELDS = ("item_name", "supplier_name", "customer_name", "warehouse_name", "company_name")
@@ -177,6 +188,8 @@ def _hidden(key: str, ignore: set[str], show: frozenset[str] = frozenset()) -> b
     if key in ignore:
         return True
     if key in show:
+        return False
+    if key in _NOT_TECHNICAL:
         return False
     return key in _TECHNICAL_FIELDS or key.endswith(_TECHNICAL_SUFFIXES)
 
@@ -232,12 +245,15 @@ def _item_text(
     names: dict[str, str] | None,
     show: frozenset[str] = frozenset(),
 ) -> str:
-    """'10 × RM-001 (Wheat Flour Type 550) at €0.60, Warehouse: Raw Materials Store - MP'."""
+    """'10 Kg × RM-001 (Wheat Flour Type 550) at €0.60, Warehouse: Raw Materials Store - MP'."""
 
     # Mark missing values instead of showing "10 × ?"
     qty = _num(item["qty"]) if _shown(item.get("qty")) else "[quantity missing]"
     code = _named(item.get("item_code"), names) if item.get("item_code") else "[item missing]"
-    line = f"{qty} × {code}"
+
+    # The unit belongs to the quantity (25 Kg or 25 Bag?). "Nos" = pieces.
+    unit = str(item.get("uom") or "").strip()
+    line = f"{qty} {unit} × {code}" if unit and unit.lower() != "nos" else f"{qty} × {code}"
 
     rate = item.get("rate")
     if isinstance(rate, (int, float)) and not isinstance(rate, bool):
@@ -248,7 +264,7 @@ def _item_text(
     extras = [
         f"{_label(k)}: {_value(v, ignore, names, show=show)}"
         for k, v in item.items()
-        if k not in ("qty", "item_code", "rate", "item_name")
+        if k not in ("qty", "uom", "item_code", "rate", "item_name")
         and not _hidden(k, ignore, show)
         and _shown(v)
         and header.get(k) != v
@@ -267,6 +283,7 @@ def action_lines(
     names: dict[str, str] | None = None,
     header: dict[str, Any] | None = None,
     show: frozenset[str] = frozenset(),
+    max_items: int | None = 3,
 ) -> list[str]:
     """
     Readable lines for one prepared action, e.g.
@@ -315,11 +332,12 @@ def action_lines(
     if isinstance(items, list):
         # header: the full action, if only a part of it is shown (options)
         header_args = (_flat(header) or {}).get("args") or args
-        for item in items[:3]:
+        shown = items[:max_items]               # None = all items
+        for item in shown:
             if isinstance(item, dict):
                 lines.append(_item_text(item, header_args, ignore, names, show))
-        if len(items) > 3:
-            lines.append(f"+{len(items) - 3} more items")
+        if len(items) > len(shown):
+            lines.append(f"+{len(items) - len(shown)} more items")
 
     if not lines and args:
         compact = json.dumps(args, ensure_ascii=False, default=str)
@@ -343,6 +361,53 @@ def summarize_action(
         return "no action"
 
     return ", ".join(action_lines(action, with_tool, with_total, names))
+
+
+# --------------------------------------------------------------------------
+# Content of an existing document (approval of a booking, label_tool)
+# --------------------------------------------------------------------------
+
+# Fields of an ERPNext document that show whether a step is right
+DOC_FIELDS = (
+    "supplier", "customer", "party", "payment_type", "purpose", "material_request_type",
+    "production_item", "qty", "work_order", "sales_order", "bill_no", "schedule_date",
+    "delivery_date", "paid_amount", "references", "grand_total", "status",
+)
+ROW_FIELDS = (
+    "item_code", "item_name", "qty", "uom", "rate", "warehouse", "from_warehouse", "s_warehouse", "t_warehouse",
+    "reference_doctype", "reference_name", "allocated_amount",
+)
+
+
+def document_names(data: dict[str, Any]) -> dict[str, str]:
+    """{"RM-001": "Wheat Flour Type 550"} from the rows of a document or a proposal."""
+
+    rows = data.get("items") if isinstance(data.get("items"), list) else []
+    names = {r["item_code"]: r["item_name"] for r in rows
+             if isinstance(r, dict) and r.get("item_code") and r.get("item_name")}
+    if data.get("production_item") and data.get("item_name"):
+        names[data["production_item"]] = data["item_name"]
+    return names
+
+
+def document_content(doc: dict[str, Any]) -> dict[str, Any]:
+    """The fields of an ERPNext document a human needs to judge it."""
+
+    def rows(key):
+        return [{k: row[k] for k in ROW_FIELDS if row.get(k)} for row in doc.get(key) or [] if isinstance(row, dict)]
+
+    data = {k: doc[k] for k in (*DOC_FIELDS, "item_name") if doc.get(k) and k != "references"}
+    return data | {key: rows(key) for key in ("items", "references") if doc.get(key)}
+
+
+def document_lines(doctype: str, doc: dict[str, Any], names: dict[str, str] | None = None) -> list[str]:
+    """The content of an ERPNext document, as short as the proposals."""
+
+    data = document_content(doc)
+    names = {**(names or {}), **document_names(data)}
+    data.pop("item_name", None)
+    action = {"args": {"doctype": doctype, "data": data}}
+    return action_lines(action, with_tool=False, names=names, max_items=None)[1:]
 
 
 def _bullets(lines: list[str]) -> list[str]:
@@ -646,6 +711,9 @@ def _escalation_reason(g: dict[str, Any]) -> str:
     if level in ("L2", "L3") and g.get("risk") == "payment":
         return "Payments always need approval"
 
+    if level == "L2" and g.get("draft"):
+        return _draft_reason(g["draft"])
+
     if level == "L2" and g.get("threshold") is not None and g.get("conf_consistency") is not None:
         if len(distribution) > 1 and distribution[0]["count"] == distribution[1]["count"]:
             return "Two variants are tied"
@@ -655,8 +723,58 @@ def _escalation_reason(g: dict[str, Any]) -> str:
     return LEVEL_LABELS.get(level) or "Approval needed"
 
 
+def _draft_reason(draft: dict[str, Any]) -> str:
+    """Why a booking is asked: the draft itself was not certain (Governance/booking.py)."""
+    votes_text = f" ({draft['votes']} votes for this version)" if draft.get("votes") else ""
+    return f"I was not confident enough when I prepared this draft{votes_text}. Please check it before it is booked"
+
+
 def _sentence(text: str) -> str:
     return text if text.endswith((".", "!", "?")) else text + "."
+
+
+def can_change(g: dict[str, Any]) -> bool:
+    """
+    May the human ask for a change of this proposal ("change: 50 Kg")?
+    g: governance record or interrupt payload. Not for a supplier invoice
+    that does not match: it is booked as billed or not at all.
+    """
+    tool = (g.get("proposal") or {}).get("tool")
+    return ((g.get("decision") or g.get("type")) == "escalate"
+            and tool not in NAMES_A_DOCUMENT
+            and INVOICE_MISMATCH not in (g.get("rule_hits") or []))
+
+
+def _reply_line(payload: dict[str, Any], options: list[dict[str, Any]]) -> str:
+    """
+    'Reply with "approve", "change: ...", "reject" or "cancel".'
+    The chat page builds its buttons from this line (frontend/ai_process_app.js),
+    services/review_answer.py reads the answer.
+    """
+    if INVOICE_MISMATCH in (payload.get("rule_hits") or []):
+        return 'Reply with "approve" or "reject".'
+
+    answers = []
+    if approvable(payload) is not None:
+        answers.append('"approve"')
+    if len(options) > 1:
+        answers.append("an option number")
+    if can_change(payload):
+        answers.append('"change: ..."')
+    answers.append('"reject"')
+    return "Reply with " + ", ".join(answers) + ' or "cancel".'
+
+
+def approvable(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    The option an "approve" means: the proposal of the agent. If most samples
+    were invalid there is none, but a single executable option is shown as
+    the proposal and can be approved. With several the human has to choose.
+    """
+    options = executable_options(payload)
+    if options and (len(options) == 1 or options[0] is (payload.get("options") or [None])[0]):
+        return options[0]
+    return None
 
 
 def executable_options(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -741,6 +859,8 @@ def format_escalation(payload: dict[str, Any]) -> str:
         reason = f"Two variants are tied ({options[0]['votes']} to {options[1]['votes']} votes)"
     elif payload.get("risk") == "payment":
         reason = "Payments always need approval"
+    elif payload.get("draft"):
+        reason = _draft_reason(payload["draft"])
     else:
         reason = f"I am not confident enough ({top_votes} votes for the best variant)"
 
@@ -748,8 +868,12 @@ def format_escalation(payload: dict[str, Any]) -> str:
 
     if len(options) == 1:
         o = options[0]
-        lines.append(f"Proposal ({o['votes']} votes):")
+        lines.append(f"Proposal ({o['votes']} votes):" if o.get("votes") else "Proposal:")
         lines.extend(_bullets(action_lines(o["action"], names=names)))
+        # Booking: the number of the document alone says nothing
+        if payload.get("document"):
+            document = {k: v for k, v in payload["document"].items() if k != "status"}
+            lines.extend(_bullets(document_lines(o["action"]["args"].get("doctype"), document, names)))
 
     elif len(options) > 1:
         actions = [o["action"] for o in options]
@@ -788,14 +912,14 @@ def format_escalation(payload: dict[str, Any]) -> str:
                 option_lines = action_lines(option["action"], names=names, show=show)
             lines.extend(_bullets(option_lines or ["(no difference)"]))
 
-    if payload.get("error"):
-        lines.append("Note: I did not understand that.")
+    if payload.get("error") == NOT_CHANGEABLE:
+        lines.append(f"Note: {NOT_CHANGEABLE} Nothing was executed.")
+    elif payload.get("error"):
+        lines.append("Note: I did not understand that, nothing was executed."
+                     + (' To change the proposal, write "change:" and what should be different, '
+                        'e.g. "change: 50 Kg".' if can_change(payload) else ""))
 
-    if len(options) > 1:
-        lines.append('Reply with "approve", an option number or "cancel".')
-    else:
-        lines.append('Reply with "approve" or "cancel".')
-
+    lines.append(_reply_line(payload, options))
     return "\n".join(lines)
 
 
@@ -820,6 +944,12 @@ def format_for_chat(
     if human == "reject":
         comment = g.get("human_comment")
         return "Cancelled, the action was not executed." + (f" Reason: {comment}" if comment else "")
+
+    if human == "cancel":
+        return "Stopped, the action was not executed."
+
+    if human == "revise":
+        return "Thanks, I will prepare the step again with your change."
 
     if human == "provide_info":
         return "Thanks, I will prepare the step again with your information."

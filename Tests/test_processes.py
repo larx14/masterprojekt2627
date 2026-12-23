@@ -92,6 +92,11 @@ BUY = {
 }
 
 
+def confidences(o):
+    """Of everything the models prepared; a booking has no own confidence (Governance/booking.py)."""
+    return {d["conf_consistency"] for d in o.decisions() if d["tool"] != "erp_submit"}
+
+
 @pytest.fixture
 def office(monkeypatch):
     def open_office(stock, plans, answers, level="L3"):
@@ -254,7 +259,7 @@ def test_sale_bakes_only_what_is_missing(office):
 
     assert o.say(pid, "Die Zahlung ist eingegangen") == "Fertig."
     assert o.bakery.docs[("Payment Entry", "ACC-PAY-2026-00001")]["paid_amount"] == 45.5
-    assert {d["conf_consistency"] for d in o.decisions()} == {1.0}
+    assert confidences(o) == {1.0}
 
 
 # ------------------------------------------------------------ supply of a branch
@@ -293,7 +298,7 @@ def test_branch_supply(office, in_stock):
     entry = o.bakery.docs[("Stock Entry", f"MAT-STE-2026-0000{1 if in_stock else 3}")]
     assert entry["purpose"] == "Material Transfer"
     assert entry["items"][0]["material_request"] == "MAT-MR-2026-00001"
-    assert {d["conf_consistency"] for d in o.decisions()} == {1.0}
+    assert confidences(o) == {1.0}
 
 
 # ------------------------------------------------------------ what to buy (services/material_supply.py)
