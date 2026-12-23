@@ -242,6 +242,17 @@ Vergleich: `python -m Governance.report --mode single` bzw. `--mode ensemble`
 Kalibrierungskurve als PNG in `reports/`: `python -m Governance.plot` (gesamt),
 `python -m Governance.plot --by risk` (eine Kurve pro Risikoklasse mit L2-Schwelle).
 
+## Wer schreibt im Chat?
+
+Die Chat-Seite schickt bei jeder Nachricht den angemeldeten ERPNext-Nutzer mit. Das Backend liest
+dazu Name und Rollen aus ERPNext (`services/user_service.py`): `admin` = Rolle „System Manager“,
+`employee` = alle anderen, z. B. „Mitarbeiter Alex“. Der Agent sieht das als `Written by: …` in
+Investigator, Planner, Replanner und Responder, im technischen Log steht es beim neuen Lauf.
+Antwortet eine andere Person auf eine Freigabe, gilt ab da diese Person.
+
+Bisher ist das nur eine Information, es hängen keine Rechte daran. Regeln dazu gehören später ins
+Governance Gate. Vorher muss das Backend prüfen können, ob die Angabe der Seite stimmt.
+
 ## Testfälle
 
 Der Prozessname beginnt mit der Nummer des Testfalls, z. B. `T01 Filiale Werden`. Mehr ist

@@ -280,15 +280,19 @@ def _previous_playbook(graph, config: dict) -> str | None:
 
 
 def _new_run_input(instruction: str, process_id: str | None, trigger_context: TriggerContext | None = None,
-                   previous: str | None = None) -> dict:
+                   previous: str | None = None, writer: dict | None = None) -> dict:
     """Start state of a new run on the thread of this chat.
-    previous: the playbook of the last run (_previous_playbook)."""
+    previous: the playbook of the last run (_previous_playbook).
+    writer: who wrote the message (services/user_service.py), {} if no person did."""
+
+    writer = writer or {}
 
     state = {
         **RESET_FIELDS,
         "instruction": instruction,
         "process_id": process_id,
         "available_tools": tool_registry.get_specs(),
+        "writer": writer,
         **_load_context(process_id),
     }
     context = (
@@ -311,7 +315,8 @@ def _new_run_input(instruction: str, process_id: str | None, trigger_context: Tr
                          "timestamp": datetime.now(timezone.utc).isoformat(), "trigger": context.source,
                          "trigger_type": context.trigger_type,
                          "event_type": context.event_type,
-                         "event_id": context.event_id, }]
+                         "event_id": context.event_id,
+                         "writer": writer.get("name"), "writer_role": writer.get("role"), }]
     return state
 
 
@@ -454,8 +459,13 @@ class AgentService:
         notify=None,
         new_run: bool = False,
         trigger_context: TriggerContext | None = None,
+        writer: dict | None = None,
     ):
-        """Start a new run or resume an interrupted process."""
+        """
+        Start a new run or resume an interrupted process.
+        writer: who wrote this message (services/user_service.py). An answer
+        can come from another person than the request.
+        """
 
         if not instruction or not instruction.strip():
             raise ValueError("Instruction must not be empty.")
@@ -475,7 +485,8 @@ class AgentService:
 
             # Resume the existing interrupted run.
             graph_input = Command(
-                resume=_resume_value(instruction, payload)
+                resume=_resume_value(instruction, payload),
+                update={"writer": writer} if writer else None,
             )
 
             state = dict(
@@ -491,6 +502,7 @@ class AgentService:
                     instruction,
                     process_id,
                     previous=_previous_playbook(graph, config),
+                    writer=writer,
                 )
 
             else:
@@ -500,6 +512,7 @@ class AgentService:
                     process_id,
                     trigger_context=trigger_context,
                     previous=_previous_playbook(graph, config),
+                    writer=writer,
                 )
 
             state = dict(graph_input)

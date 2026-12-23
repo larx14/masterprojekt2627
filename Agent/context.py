@@ -23,9 +23,25 @@ def format_history(state: dict[str, Any], max_chars: int = 2000) -> str:
     return "\n".join(lines) or "(empty)"
 
 
+ROLES = {"admin": "administrator", "employee": "employee"}
+
+
+def format_writer(state: dict[str, Any]) -> str:
+    """'Written by: Alex (administrator)'; empty if nobody is known (e-mail, goal, old page)."""
+
+    writer = state.get("writer") or {}
+    role = ROLES.get(writer.get("role"))
+    if not writer.get("name") or not role:
+        return ""
+    return (
+        f"Written by: {writer['name']} ({role}, from the ERPNext login)\n"
+        "Only for your information: do not plan, allow or refuse anything because of the role."
+    )
+
+
 def format_process(state: dict[str, Any]) -> str:
     """
-    Process name, description and the process playbook.
+    Process name, description, who is writing and the process playbook.
 
     The autonomy level is deliberately not part of it: the plan is the
     same on every level, only the Governance Gate uses the level.
@@ -36,6 +52,10 @@ def format_process(state: dict[str, Any]) -> str:
         f"Name: {ctx.get('name') or '-'}\n"
         f"Description: {ctx.get('description') or '-'}"
     )
+
+    writer = format_writer(state)
+    if writer:
+        text += "\n" + writer
 
     playbook = playbook_for_state(state)
     if playbook:

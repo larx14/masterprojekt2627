@@ -4,6 +4,7 @@ import json
 from config.db_connection import db
 from services.agent_service import AgentService
 from services.activity_service import ActivityService
+from services.user_service import writer_for
 
 
 class ChatService:
@@ -47,11 +48,12 @@ class ChatService:
         return {str(row[0]): int(row[1]) for row in rows or []}
 
     @staticmethod
-    def run_agent(process_id, message, new_run=False,  trigger_context=None,):
+    def run_agent(process_id, message, new_run=False,  trigger_context=None, user=None,):
         """
         Läuft im Hintergrund. Die User-Nachricht wurde schon gespeichert.
         new_run=True: neuer Lauf auch an einem Wartepunkt (E-Mail, Wiedervorlage),
         siehe AgentService.process_instruction.
+        user: ID des ERPNext-Nutzers, der im Chat schreibt (services/user_service.py).
         """
 
         def notify(text):
@@ -69,6 +71,10 @@ class ChatService:
             if trigger_context is not None:
 
                 kwargs["trigger_context"] = trigger_context
+
+            if user:
+
+                kwargs["writer"] = writer_for(user)
 
             result = AgentService.process_instruction(
                 message,

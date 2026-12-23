@@ -72,6 +72,9 @@ def _step_text(steps: dict[str, dict], step_id: Any) -> str:
     return f"{step_id} ({_short(description, 70)})" if description else str(step_id or "-")
 
 
+_ROLES = {"admin": "Admin", "employee": "Mitarbeiter"}      # services/user_service.py
+
+
 def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[str, dict]) -> tuple[str, str] | None:
     """(kind, text) for one history event, or None (not shown)."""
 
@@ -79,7 +82,8 @@ def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[
     sid = event.get("step_id")
 
     if name == "run_started":
-        return "run", (f"Neuer Lauf · Autonomie {event.get('autonomy_level') or '-'} · "
+        writer = f"von {event['writer']} ({_ROLES.get(event.get('writer_role'), '-')}) · " if event.get("writer") else ""
+        return "run", (f"Neuer Lauf · {writer}Autonomie {event.get('autonomy_level') or '-'} · "
                        f"Playbook {event.get('playbook_id') or 'keins'} · Auswahl: {event.get('playbook_selection') or '-'}")
 
     if name in ("investigation", "investigation_failed"):

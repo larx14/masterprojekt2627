@@ -20,6 +20,7 @@ class PlanningState(GovernanceFields, total=False):
     available_tools: list[dict[str, Any]]
     chat_history: list[dict[str, Any]]   # last chat messages {"role", "content"}
     process_context: dict[str, Any]      # name and description from process_list
+    writer: dict[str, Any]               # who wrote the last message: {"id", "name", "role"} (services/user_service.py)
     playbook_id: str | None              # process playbook of this run (Agent/playbooks.py)
     # process_id, autonomy_level: see GovernanceFields
 

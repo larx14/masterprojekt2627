@@ -1663,6 +1663,13 @@
   // NACHRICHT SENDEN
   // =====================================================
 
+  // Angemeldeter ERPNext-Nutzer (null = nicht angemeldet). Name und Rolle liest
+  // das Backend selbst aus ERPNext (services/user_service.py).
+  function currentUser() {
+    const user = window.frappe && frappe.session && frappe.session.user;
+    return user && user !== "Guest" ? user : null;
+  }
+
   async function sendText(message, options = {}) {
 
     if (!message || !activeProcessId || isSending) return false;
@@ -1680,7 +1687,7 @@
       // im Hintergrund; die Antwort kommt sofort zurück.
       await apiRequest(`/processes/${processId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ message })
+        body: JSON.stringify({ message, user: currentUser() })
       });
 
       if (options.clearInput) {
