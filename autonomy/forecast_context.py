@@ -4,12 +4,12 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Sequence
-
+import os
 import holidays
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from autonomy.forecast_source import load_daily_consumption
+from autonomy.forecast_source import load_daily_consumption, adjust_history_for_unmet_demand 
 from config import clock
 
 
@@ -55,6 +55,8 @@ class ForecastContext:
     daily_usage: tuple[Decimal, ...]
 
     evidence: tuple[dict, ...]
+    includes_unmet_demand: bool = False
+    estimated_history_dates: tuple[date, ...] = ()
 
     @property
     def baseline_per_day(self) -> Decimal:
@@ -82,8 +84,23 @@ class ForecastContext:
             "history_start": self.history_start.isoformat(),
             "history_end_exclusive": self.week_start.isoformat(),
             "consumption_data_source": self.data_source,
+            "historical_quantity_basis": (
+            "material_demand_including_unmet_demand"
+                if self.includes_unmet_demand
+                else "actual_consumption"
+            ),
             "statistical_daily_consumption": str(
                 self.baseline_per_day
+            ),
+            **(
+    {
+        "estimated_history_dates": [
+                        day.isoformat()
+                        for day in self.estimated_history_dates
+                    ],
+                }
+                if self.estimated_history_dates
+                else {}
             ),
             "evidence": list(self.evidence),
         }
@@ -204,6 +221,50 @@ def build_business_evidence(
 
     return evidence
 
+def build_historical_gap_estimates(
+    item_code: str,
+    start_date: date,
+    end_exclusive: date,
+    simulation_start: date,
+) -> dict[date, Decimal]:
+    """Generate estimates for explicitly documented gaps."""
+
+    from simulation.seed_consumption_history import (
+        BASE_CONSUMPTION,
+        generate_quantity,
+    )
+
+    configured_dates = os.getenv(
+        "FORECAST_ESTIMATED_GAP_DATES",
+        "",
+    )
+
+    dates = {
+        date.fromisoformat(value.strip())
+        for value in configured_dates.split(",")
+        if value.strip()
+    }
+
+    if any(day >= simulation_start for day in dates):
+
+        raise ValueError(
+            "Historical gap estimates must precede "
+            "the active simulation start."
+        )
+
+    if item_code not in BASE_CONSUMPTION:
+        return {}
+
+    return {
+        day: generate_quantity(
+            item_code,
+            day,
+            BASE_CONSUMPTION[item_code],
+        )
+        for day in sorted(dates)
+        if start_date <= day < end_exclusive
+    }
+
 def build_forecast_context(
     company: str,
     item_code: str,
@@ -265,6 +326,66 @@ def build_forecast_context(
         days=history_days
     )
 
+    includes_unmet_demand = False
+
+    simulation_start = None
+    missing_estimates = {}
+    estimated_days = set()
+
+    if (
+        data_source == "Simulation"
+        and os.getenv(
+            "FORECAST_INCLUDE_UNMET_DEMAND",
+            "off",
+        ).lower() == "on"
+    ):
+
+        from simulation.seed_consumption_history import (
+            BASE_CONSUMPTION,
+        )
+
+        if item_code in BASE_CONSUMPTION:
+
+            configured_start = os.getenv(
+                "SIMULATION_START_DATE"
+            )
+
+            if not configured_start:
+                raise ValueError(
+                    "SIMULATION_START_DATE must be configured "
+                    "when forecasting unmet demand."
+                )
+
+            simulation_start = date.fromisoformat(
+                configured_start
+            )
+
+            missing_estimates = build_historical_gap_estimates(
+                item_code=item_code,
+                start_date=history_start,
+                end_exclusive=week_start,
+                simulation_start=simulation_start,
+            )
+
+            if missing_estimates and stock_uom != "Kg":
+                raise ValueError(
+                    "Historical demand estimates require "
+                    "the configured stock UOM Kg."
+                )
+
+            includes_unmet_demand = True
+
+
+    history_options = {}
+
+    if missing_estimates:
+
+        history_options = {
+            "missing_estimates": missing_estimates,
+            "estimated_used": estimated_days,
+        }
+
+
     daily_usage = load_daily_consumption(
         company=company,
         item_code=item_code,
@@ -272,7 +393,29 @@ def build_forecast_context(
         end_exclusive=week_start,
         data_source=data_source,
         client=client,
+        **history_options,
     )
+
+
+    if includes_unmet_demand:
+
+        adjustment_options = {}
+
+        if estimated_days:
+            adjustment_options["estimated_days"] = (
+                estimated_days
+            )
+
+        daily_usage = adjust_history_for_unmet_demand(
+            company=company,
+            item_code=item_code,
+            stock_uom=stock_uom,
+            start_date=history_start,
+            end_exclusive=week_start,
+            daily_usage=daily_usage,
+            expected_from=simulation_start,
+            **adjustment_options,
+        )
 
     if sum(daily_usage, Decimal("0")) <= 0:
         raise ValueError(
@@ -281,23 +424,30 @@ def build_forecast_context(
 
     evidence = []
 
-    evidence.extend(
-        summarize_weekly_consumption(
-            daily_usage=daily_usage,
-            history_start=history_start,
-        )
+    weekly_evidence = summarize_weekly_consumption(
+        daily_usage=daily_usage,
+        history_start=history_start,
     )
 
+    if includes_unmet_demand:
+
+        for entry in weekly_evidence:
+
+            entry["quantity_basis"] = (
+                "material_demand_including_unmet_demand"
+            )
+
+    evidence.extend(weekly_evidence)
     evidence.extend(
-        load_calendar_context(
-            start_date=week_start,
-            end_exclusive=week_start + timedelta(
-                days=calendar_days
-            ),
-            country=country,
-            subdivision=subdivision,
+            load_calendar_context(
+                start_date=week_start,
+                end_exclusive=week_start + timedelta(
+                    days=calendar_days
+                ),
+                country=country,
+                subdivision=subdivision,
+            )
         )
-    )
 
     evidence.extend(
         build_business_evidence(
@@ -319,5 +469,9 @@ def build_forecast_context(
         data_source=data_source,
         daily_usage=tuple(daily_usage),
         evidence=tuple(evidence),
+        includes_unmet_demand=includes_unmet_demand,
+        estimated_history_dates=tuple(
+            sorted(estimated_days)
+        ),
     )
 

@@ -14,6 +14,10 @@ from Agent.nodes.planner_node import playbook_fit_of
 from Agent.tools.register_tools import create_tool_registry
 from Mail import mail_store
 
+pytestmark = pytest.mark.usefixtures(
+    "legacy_workflow_config"
+)
+
 
 class ScriptedLLM:
     """Returns the prepared answers one after another and keeps the prompts."""
@@ -151,7 +155,12 @@ def _gate_state(off_playbook, level="L3"):
 
 def test_step_outside_the_playbook_needs_approval_on_l2():
     gated = governance_gate(_gate_state(off_playbook=True, level="L2"))
-    assert gated["governance"]["decision"] == "escalate"
+    assert gated["governance"]["decision"] == "escalate", {
+    "rule_hits": gated["governance"].get("rule_hits"),
+    "rule_details": gated["governance"].get("rule_details"),
+    "rule_data_error": gated["governance"].get("rule_data_error"),
+    "reason": gated["governance"].get("reason"),
+}
     assert "off_playbook" in gated["governance"]["rule_hits"]
     assert gated["governance"]["off_playbook"] is True and gated["governance"]["playbook_fit"] == "deviation"
 

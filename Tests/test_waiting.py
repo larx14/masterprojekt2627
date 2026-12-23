@@ -236,7 +236,7 @@ def _run(g, graph_input, config):
             payload = chunk["__interrupt__"][0].value
     return payload
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_run_pauses_before_goods_receipt_and_invoice(graph):
     g, tool, prompts = graph
     config = {"configurable": {"thread_id": "t-wait"}, "recursion_limit": 200}
@@ -285,7 +285,7 @@ def test_run_pauses_before_goods_receipt_and_invoice(graph):
     assert set(state["documents"]) == set(DOCTYPES.values())
     assert [h["event"] for h in state["history"]].count("wait_confirmed") == 2
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_cancel_while_waiting_stops_without_writing(graph):
     g, tool, _ = graph
     config = {"configurable": {"thread_id": "t-cancel"}, "recursion_limit": 200}

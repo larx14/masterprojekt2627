@@ -98,16 +98,29 @@ def run_due_forecasts(
             )
 
             if item_code in result.errors:
+                error = result.errors[item_code]
 
-                results[item_code] = (
-                    f"error: {result.errors[item_code]}"
+                logger.error(
+                    "Forecast refresh failed for %s: %s",
+                    item_code,
+                    error,
                 )
 
+                results[item_code] = f"error: {error}"
+
             elif item_code in result.saved_items:
+                logger.info(
+                    "Weekly forecast refreshed for %s.",
+                    item_code,
+                )
 
                 results[item_code] = "refreshed"
 
             else:
+                logger.error(
+                    "Forecast was not persisted for %s.",
+                    item_code,
+                )
 
                 results[item_code] = (
                     "error: Forecast was not persisted."

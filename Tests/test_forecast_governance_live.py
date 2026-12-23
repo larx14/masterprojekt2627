@@ -4,8 +4,10 @@ from Governance.rule_context import (
     ERPNextSource,
     load_stock_coverage_facts,
 )
-
+import pytest
 from Governance.rules import rule_max_stock_coverage
+
+pytestmark = pytest.mark.live
 
 
 def test_live_forecast_stock_coverage():

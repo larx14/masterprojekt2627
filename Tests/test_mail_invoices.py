@@ -263,7 +263,7 @@ def flow(monkeypatch, tmp_path):
 def _state(graph):
     return graph.get_state({"configurable": {"thread_id": PID}}).values
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_invoice_mail_continues_the_waiting_process(flow, tmp_path):
     graph, tool, prompts, chat = flow
 
@@ -290,7 +290,7 @@ def test_invoice_mail_continues_the_waiting_process(flow, tmp_path):
     wait_events = [h for h in state["history"] if h["event"] == "wait_confirmed"]
     assert [h["source"] for h in wait_events] == ["warehouse", "email"]
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_invoice_before_the_goods_is_parked_and_taken_later(flow, tmp_path):
     graph, tool, _, _ = flow
 
@@ -311,7 +311,7 @@ def _escalate_wrong_invoice(flow, tmp_path):
     invoice_service.process_mail(_mail(_pdf(tmp_path, rate=0.72), "<wrong>"), [SENDER])
     return graph, tool, chat
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_wrong_invoice_price_escalates_even_on_l3(flow, tmp_path):
     graph, tool, chat = _escalate_wrong_invoice(flow, tmp_path)
 
@@ -323,7 +323,7 @@ def test_wrong_invoice_price_escalates_even_on_l3(flow, tmp_path):
     assert (item["qty"], item["rate"]) == (20.0, 0.72)
     assert "invoiced price" in chat[-1] and "Approve books the invoice as billed (€14.40)" in chat[-1]
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_rejected_invoice_waits_for_a_corrected_one(flow, tmp_path):
     graph, tool, chat = _escalate_wrong_invoice(flow, tmp_path)
 
@@ -342,7 +342,7 @@ def test_rejected_invoice_waits_for_a_corrected_one(flow, tmp_path):
     assert state["facts"]["invoice"]["bill_no"] == "KF-INV-4300-K"
     assert state["final_result"]["outcome"] == "completed"
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_approved_wrong_invoice_is_booked_as_billed(flow, tmp_path):
     graph, tool, chat = _escalate_wrong_invoice(flow, tmp_path)
     booked = []

@@ -11,6 +11,9 @@ from Agent.nodes.executor_node import executor
 from Agent.tools import erpnext_client
 from Agent.tools.register_tools import create_tool_registry
 
+pytestmark = pytest.mark.usefixtures(
+    "legacy_workflow_config"
+)
 
 DOCTYPES = [
     "Material Request",
@@ -85,8 +88,9 @@ def test_executor_creates_draft_via_registered_tool(monkeypatch, doctype):
     state = make_state("erp_create", {"doctype": doctype, "data": data})
 
     result = run_executor(state)
-
-    assert result["status"] == "execution_succeeded"
+    assert result["status"] == "execution_succeeded", (
+        result.get("execution_error")
+    )
     expected = deepcopy(data)
     if doctype in ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"):
         # buying rows without unit are booked in the stock unit (erp_create.complete_stock_units)
@@ -121,8 +125,9 @@ def test_executor_submits_draft_via_registered_tool(monkeypatch, doctype):
     state = make_state("erp_submit", {"doctype": doctype, "name": "DRAFT-0001"})
 
     result = run_executor(state)
-
-    assert result["status"] == "execution_succeeded"
+    assert result["status"] == "execution_succeeded", (
+        result.get("execution_error")
+    )
     assert calls == [
         ("get", doctype, "DRAFT-0001"),
         ("submit", doctype, "DRAFT-0001"),

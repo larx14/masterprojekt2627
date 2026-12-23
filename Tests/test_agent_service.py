@@ -9,7 +9,7 @@ from services import agent_service
 from services.agent_service import AgentService, RESET_FIELDS, _new_run_input, _resume_value
 
 from Tests.test_waiting import graph  # noqa: F401  (pytest fixture)
-
+import pytest 
 
 def test_new_run_selects_and_logs_the_playbook():
     state = _new_run_input("Beschaffe 20 kg Mehl", None)
@@ -26,6 +26,7 @@ def test_resume_value_depends_on_the_pause():
     assert _resume_value("ja", {"type": "escalate", "options": []})["action"] == "approve"
 
 
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_chat_flow_with_waiting_points(graph, monkeypatch):
     g, tool, _ = graph
     monkeypatch.setattr(agent_service, "get_graph", lambda: g)

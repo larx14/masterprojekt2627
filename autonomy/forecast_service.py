@@ -102,6 +102,33 @@ def build_forecast_reason(
             f"{adjustment.follow_up}"
         )
 
+    if context.includes_unmet_demand:
+
+        parts.append(
+            "Historical demand includes verified "
+            "unmet material demand from simulation events. "
+            "Stockouts do not reduce the historical "
+            "demand baseline."
+        )
+    estimated_dates = getattr(
+    context,
+    "estimated_history_dates",
+    (),
+)
+
+    if estimated_dates:
+
+        parts.append(
+            "Synthetic demand estimates were used for "
+            "documented historical simulation gaps: "
+            + ", ".join(
+                day.isoformat()
+                for day in estimated_dates
+            )
+            + ". These estimates do not represent verified "
+            "material consumption or stock movements."
+        )
+
     return "\n".join(parts)
 
 def prepare_item_forecast(

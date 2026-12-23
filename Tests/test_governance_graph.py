@@ -17,6 +17,7 @@ from Governance.channels import ScriptedChannel, run_with_escalation
 from Agent.nodes.governance_gate_node import governance_gate, route_after_governance
 from Agent.nodes.human_review_node import human_review, route_after_review
 from Governance.state_fields import GovernanceFields
+import pytest 
 
 
 class State(PlanningState, GovernanceFields, total=False):
@@ -264,7 +265,7 @@ def submit_po():
     return {"tool": "erp_submit", "args": {"doctype": "Purchase Order", "name": "PUR-ORD-1"},
             "missing_info": [], "valid": True, "confidence": 0.9, "reason": "test"}
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_submit_over_the_limit_escalates_even_on_l3(log):
     rule_context.set_source(rule_context.StaticSource(
         documents={("Purchase Order", "PUR-ORD-1"): PO_DOC},
@@ -277,7 +278,7 @@ def test_submit_over_the_limit_escalates_even_on_l3(log):
     assert channel.payloads[0]["rule_hits"] == ["amount_over_limit"]
     assert f"{LIMIT + 500:,.2f}" in channel.payloads[0]["rule_details"][0]
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_submit_of_the_own_unchanged_draft_is_not_asked_again(log):
     rule_context.set_source(rule_context.StaticSource(
         documents={("Purchase Order", "PUR-ORD-1"): PO_DOC}))
@@ -303,7 +304,7 @@ def test_new_supplier_from_erpnext_escalates_on_l3(log):
 
     assert channel.payloads[0]["rule_hits"] == ["new_supplier"]
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_unreachable_erpnext_escalates(log):
     rule_context.set_source(rule_context.StaticSource(error="ERPNext timeout"))
     graph, _ = build([[po()] * 5])

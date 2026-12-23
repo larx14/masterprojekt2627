@@ -128,3 +128,57 @@ def mock_agent_control(
 def _real_clock(monkeypatch):
     """Tests never read the simulated clock from the database (SIM_CLOCK in .env)."""
     monkeypatch.setenv("SIM_CLOCK", "off")
+
+import pytest
+
+
+@pytest.fixture
+def legacy_workflow_config(monkeypatch, request):
+    """Isolate legacy workflow tests from dynamic business policies."""
+
+    from Governance import config as governance_config
+
+    from Agent.nodes import (
+        executor_node,
+        governance_gate_node,
+    )
+
+    original_get_config = governance_config.get_config
+
+    def get_test_config(*args, **kwargs):
+
+        cfg = original_get_config(*args, **kwargs)
+
+        cfg["business_policy_enabled"] = False
+
+        return cfg
+
+    monkeypatch.setattr(
+        governance_config,
+        "get_config",
+        get_test_config,
+    )
+
+    monkeypatch.setattr(
+        executor_node,
+        "get_config",
+        get_test_config,
+    )
+
+    monkeypatch.setattr(
+        governance_gate_node,
+        "get_config",
+        get_test_config,
+    )
+
+    # Also handle direct imports in the requesting test module.
+    if (
+        getattr(request.module, "get_config", None)
+        is original_get_config
+    ):
+
+        monkeypatch.setattr(
+            request.module,
+            "get_config",
+            get_test_config,
+        )

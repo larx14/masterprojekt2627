@@ -94,6 +94,7 @@ def _run_forecast_job() -> dict[str, str]:
         company=company,
         item_codes=item_codes,
     )
+    print(f"Forecast job results: {results}")
 
     if "refreshed" in results.values():
 
@@ -104,11 +105,84 @@ def _run_forecast_job() -> dict[str, str]:
         for key, value in results.items()
     }
 
+def _run_simulation_job() -> dict:
+    """Run automatic daily material consumption."""
+
+    global _last_goal_scan
+
+    if os.getenv(
+        "SIMULATION_DAILY_AUTO",
+        "off",
+    ).lower() != "on":
+
+        return {}
+
+    from simulation.daily_job import (
+        run_daily_simulation,
+    )
+
+    company = os.getenv(
+        "AUTONOMY_COMPANY",
+        "Masterprojekt",
+    )
+
+    configured_start = os.getenv(
+        "SIMULATION_START_DATE"
+    )
+
+    warehouse = os.getenv(
+        "SIMULATION_WAREHOUSE"
+    )
+
+    if not configured_start:
+
+        raise RuntimeError(
+            "SIMULATION_START_DATE must be configured."
+        )
+
+    if not warehouse:
+
+        raise RuntimeError(
+            "SIMULATION_WAREHOUSE must be configured."
+        )
+
+    if os.getenv(
+        "FORECAST_INCLUDE_UNMET_DEMAND",
+        "off",
+    ).lower() != "on":
+
+        raise RuntimeError(
+            "Automatic consumption requires "
+            "unmet demand forecasting."
+        )
+
+    result = run_daily_simulation(
+        company=company,
+        start_date=date.fromisoformat(
+            configured_start
+        ),
+        warehouse=warehouse,
+    )
+
+    if result["applied"] > 0:
+
+        # Re-evaluate inventory immediately
+        # after a simulated stock movement.
+        _last_goal_scan = None
+
+    return {
+        "simulation": result
+    }
+
 
 def _run_jobs() -> dict:
     """Execute the scheduled jobs."""
 
+    simulation_results = _run_simulation_job()
+
     results = agenda.run_due()
+
+    results.update(simulation_results)
 
     # Messages that waited (process was busy): order portal and warehouse.
     # Each part on its own: a missing table (SQL not run yet) only stops that

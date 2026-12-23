@@ -18,7 +18,7 @@ from Tests.test_waiting import graph  # noqa: F401  (pytest fixture)
 
 PID = "22222222-2222-2222-2222-222222222222"
 
-
+@pytest.mark.usefixtures("legacy_workflow_config")
 def test_log_of_a_chat_with_waiting_point(graph, monkeypatch):
     g, _, _ = graph
     monkeypatch.setattr(agent_service, "get_graph", lambda: g)
