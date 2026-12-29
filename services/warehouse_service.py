@@ -121,9 +121,10 @@ def get_backend():
 
 # ============================================================ lists
 
-def _waiting_processes(event: str) -> list[str]:
+def waiting_processes(event: str) -> list[str]:
     """Processes whose run is paused at the waiting point for this event
-    (goods_received / goods_delivered). In memory after the first look."""
+    (goods_received / goods_delivered, services/material_supply.py:
+    materials_available). In memory after the first look."""
     from services.agent_service import AgentService
     from services.process_service import ProcessService
 
@@ -160,7 +161,7 @@ def _orders(direction: str) -> list[dict[str, Any]]:
             "process_id": process_id,
         }
 
-    orders = [o for o in pmap(load, _waiting_processes(cfg["event"])) if o]
+    orders = [o for o in pmap(load, waiting_processes(cfg["event"])) if o]
     try:
         events = _backend.of_documents([o["name"] for o in orders])
     except Exception:                            # sql/011 not run yet: show the orders anyway

@@ -563,3 +563,22 @@ def test_rule_data_unavailable_is_explained():
     text = describe_hits(["rule_data_unavailable"], {"args": {}},
                          {"rule_data_error": "RuntimeError: timeout"}, CFG["rules"])
     assert "could not be loaded" in text[0] and "timeout" in text[0]
+
+
+def test_fingerprint_ignores_differences_that_are_no_decision():
+    def order(data):
+        return fingerprint({"tool": "erp_create", "args": {"doctype": "Sales Order", "data": data}})
+
+    row = {"item_code": "FG-001", "qty": 30}
+    # the time of a date (planned_start_date of a Work Order)
+    assert order({"planned_start_date": "2026-12-30 08:00:00"}) == order({"planned_start_date": "2026-12-30"})
+    assert order({"planned_start_date": "2026-12-30"}) != order({"planned_start_date": "2026-12-31"})
+    # the same date in the document, in its rows or in both
+    day = "2026-12-23"
+    assert len({order({"delivery_date": day, "items": [row]}),
+                order({"items": [{**row, "delivery_date": day}]}),
+                order({"delivery_date": day, "items": [{**row, "delivery_date": day}]})}) == 1
+    split = {"items": [{**row, "delivery_date": day}, {**row, "delivery_date": "2026-12-24"}]}
+    assert order(split) != order({"delivery_date": day, "items": [row, row]})
+    # empty fields
+    assert order({"remarks": "", "taxes": [], "items": [row]}) == order({"items": [row]})

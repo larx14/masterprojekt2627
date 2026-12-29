@@ -9,7 +9,7 @@ from typing import Any
 
 from Agent.tools import erpnext_client as client
 from Agent.tools.erpnext_client import ERPNextError
-from Agent.tools.registry import render_required_fields
+from Agent.tools.registry import PROTECTED_FIELDS, render_required_fields
 
 # Preliminary MVP (Purchase-to-Pay)
 SUPPORTED_DOCTYPES = frozenset({
@@ -37,11 +37,6 @@ RESULT_FIELDS = {
     "docstatus": "int",
     "data": "dict",
 }
-
-_FORBIDDEN_FIELDS = frozenset({
-    "name", "doctype", "docstatus", "owner", "creation", "modified",
-    "modified_by", "workflow_state", "amended_from",
-})
 
 
 def get_create_tool_specs() -> list[dict[str, Any]]:
@@ -78,7 +73,7 @@ def _validate_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         raise ValueError(f"DocType '{doctype}' is not allowed for creation.")
     if not isinstance(data, dict) or not data:
         raise ValueError("Document data must be a nonempty object.")
-    if any(field in data for field in _FORBIDDEN_FIELDS):
+    if any(field in data for field in PROTECTED_FIELDS):
         raise ValueError("Document data contains a protected field.")
     if any(not isinstance(field, str) for field in data):
         raise ValueError("Document field names must be strings.")

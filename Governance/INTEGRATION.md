@@ -25,7 +25,7 @@ condition_evaluator ──true──► action_preparer ──► governance_gat
 | `n_requested` | governance_gate | action_preparer | Anzahl zusätzlicher Samples (0 = keine) |
 | `prepared_action` | governance_gate / human_review | executor | wie bisher: `{step_id, tool, args, reason, confidence}` |
 | `governance` | governance_gate / human_review | executor, Logging | Konfidenz, Risiko, Regeln, Entscheidung, `log_id` |
-| `status` | alle | Routing | Gate: `sampling`, `auto`, `escalate`, `needs_human`; Review: `approved`, `rejected`, `info_provided` |
+| `status` | alle | Routing | Gate: `sampling`, `auto`, `escalate`, `needs_human`; Review: `approved`, `change_requested`, `rejected`, `review_cancelled`, `info_provided`, `invoice_disputed` |
 | `autonomy_level`, `trigger`, `process_id`, `scenario_id` | Aufrufer beim Start | Gate, Log | Kontext |
 
 **Kandidat** (ein Eintrag pro Sample):
@@ -41,6 +41,9 @@ condition_evaluator ──true──► action_preparer ──► governance_gat
     "confidence": 0.9,       # verbalisierte Konfidenz des LLM
 }
 ```
+
+Beim Buchen eines Entwurfs aus demselben Lauf gibt es nur einen Kandidaten ohne LLM, mit
+`"draft": {doctype, name, confidence, votes, approved}` (`Governance/booking.py`).
 
 ## Änderungen
 

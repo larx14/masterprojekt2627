@@ -40,7 +40,7 @@ from typing import Any, Protocol
 
 from Governance.fingerprint import canon
 from Governance.rules import (
-    SELLING_DOCTYPES, NOT_BUYING_DOCTYPES, _flat, action_customer, action_supplier,
+    SELLING_DOCTYPES, NOT_BUYING_DOCTYPES, _flat, action_amount, action_customer, action_supplier,
 )
 
 
@@ -1197,6 +1197,7 @@ class RuleContext:
     facts: dict[str, Any] = field(default_factory=dict)
     error: str | None = None                       # data could not be loaded
     checked_at_creation: bool = False              # submit of an unchanged own draft
+    document: dict[str, Any] | None = None         # submit: the document as it is in ERPNext
 
 
 # ------------------------------------------------------------------ helpers
@@ -1394,23 +1395,77 @@ def calculate_projected_liquidity(
     )
 
 
+def with_conversion_factors(
+    action: dict[str, Any],
+    source: Source,
+) -> dict[str, Any]:
+    """
+    Add the conversion factor to the rows of a new order.
+
+    The agent sends item, quantity and unit; ERPNext adds the factor when it
+    saves the draft. The rules calculate in stock units before that, so the
+    factor of the unit is read from the item (as ERPNext does).
+    """
+
+    args = action.get("args") or {}
+    data = args.get("data")
+    doctype = args.get("doctype")
+
+    if doctype not in ("Purchase Order", "Sales Order") or not isinstance(data, dict):
+        return action
+
+    rows = []
+
+    for row in data.get("items") or []:
+
+        # A purchase row without a unit is in the stock unit
+        # (purchase_order_stock_quantities).
+        if (
+            isinstance(row, dict)
+            and row.get("item_code")
+            and row.get("conversion_factor") is None
+            and (row.get("uom") or doctype == "Sales Order")
+        ):
+            item = source.get_doc("Item", row["item_code"]) or {}
+            unit = row.get("uom") or item.get("sales_uom") or item.get("stock_uom")
+            factor = 1 if unit and unit == item.get("stock_uom") else next(
+                (u.get("conversion_factor") for u in item.get("uoms") or [] if u.get("uom") == unit),
+                None,
+            )
+            if factor is not None:
+                row = {**row, "conversion_factor": factor}
+
+        rows.append(row)
+
+    return {**action, "args": {**args, "data": {**data, "items": rows}}}
+
+
 def purchase_order_commitment(
     action: dict[str, Any],
     commitments: dict[str, Decimal],
 ) -> Decimal:
-    """Return the additional commitment of a new purchase order."""
+    """
+    Return the additional commitment of a new purchase order.
+
+    ERPNext sets currency and base_grand_total only when the draft is
+    saved. A new order without them is in the company currency and is
+    checked with quantity x rate; the submit checks the saved document.
+    """
 
     raw_args = action.get("args") or {}
     args = _flat(action).get("args") or {}
 
-    if args.get("currency") != "EUR":
+    if (args.get("currency") or "EUR") != "EUR":
         raise ValueError(
             "Only EUR purchase orders are supported."
         )
 
-    amount = _required_decimal(
-        args.get("base_grand_total")
-    )
+    amount = args.get("base_grand_total")
+
+    if amount is None and "data" in raw_args:
+        amount = action_amount(action)
+
+    amount = _required_decimal(amount)
 
     if amount < 0:
         raise ValueError(
@@ -1571,6 +1626,10 @@ def load_liquidity_facts(
     # Never reuse previously calculated liquidity facts.
     facts.pop("monthly_average_revenue", None)
     facts.pop("projected_liquidity_after_action", None)
+
+    # Money a customer pays only increases the liquidity.
+    if doctype == "Payment Entry" and args.get("payment_type") == "Receive":
+        return
 
     company = args.get("company")
 
@@ -2121,7 +2180,21 @@ def load_stock_coverage_facts(
         args
     )
 
-    item_codes = sorted(quantities)
+    # Only items with a maximum in policy/rules.yaml are limited (and only
+    # these have a weekly forecast).
+    limits = (
+        business_cfg.get("supply") or {}
+    ).get("max_stock_coverage_days")
+
+    item_codes = sorted(
+        code
+        for code in quantities
+        if limits is None or code in limits
+    )
+
+    if not item_codes:
+        facts["projected_stock_coverage_days"] = {}
+        return
 
     stock = source.stock_quantities(
         company=company,
@@ -2694,6 +2767,7 @@ def build(
         subject_action = action
         # necessary so that business facts need to be loaded at submit 
         checked_at_creation = False
+        document = None
 
         # Sending an e-mail: the draft, so the approval shows the whole e-mail.
         if action.get("tool") == "mail_send":
@@ -2756,6 +2830,7 @@ def build(
                     f"'{args['name']}' was not found."
                 )
 
+            document = doc
             subject = rule_subject(doc)
 
             checked_at_creation = unchanged_since_create(
@@ -2815,6 +2890,7 @@ def build(
             facts["last_prices"] = {c: float(r) for c, r in rates.items() if _number(r) and r > 0}
 
         if business_cfg is not None:
+            subject_action = with_conversion_factors(subject_action, source)
             load_business_facts(
                 action=subject_action,
                 facts=facts,
@@ -2824,7 +2900,7 @@ def build(
             )
 
         #return RuleContext(subject_action, facts)
-        return RuleContext( action=subject_action,  facts=facts, checked_at_creation=checked_at_creation )
+        return RuleContext( action=subject_action,  facts=facts, checked_at_creation=checked_at_creation, document=document )
 
     except Exception as exc:
         return RuleContext(action, facts, error=f"{type(exc).__name__}: {exc}")

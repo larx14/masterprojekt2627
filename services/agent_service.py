@@ -17,12 +17,14 @@ from datetime import datetime, timezone
 from langgraph.types import Command
 
 from Agent.graph import get_graph, tool_registry
-from Agent.playbooks import select_for_run
+from Agent.playbooks import previous_playbook, select_for_run
 from Agent.texts import t
 from Agent.waiting import format_wait, quick_replies
 from config.load_variables import CHAT_PROGRESS
 from Governance.chat_format import format_escalation
+from Governance.scenario import split_name
 from config.db_connection import db
+from services import material_supply  # noqa: F401  (registers the event "materials_available")
 from services.activity_service import ActivityService
 from services.process_service import ProcessService
 from services.review_answer import parse_review_answer
@@ -56,8 +58,8 @@ NODE_TEXTS = {
 #   - history     appended per run (operator.add)
 #   - facts       answers and notes of the employee
 #   - documents   documents created in this chat (evaluator)
-# chat_history, process_context, autonomy_level and playbook_id are set
-# fresh for every run (_load_context, select_for_run).
+# chat_history, process_context, autonomy_level, scenario_id and playbook_id
+# are set fresh for every run (_load_context, select_for_run).
 RESET_FIELDS = {
     "situation": {},
     "playbook_fit": "",
@@ -193,6 +195,27 @@ MAX_HISTORY = 20
 PROGRESS_PREFIXES = ("✓ ", "✗ ")
 
 
+def _process_fields(process) -> dict:
+    """
+    State fields from the row of process_list:
+    (id, name, description, status, created_at, autonomy_level, ...).
+
+    "T01 Filiale Werden" is a test run (Governance/scenario.py): the number
+    goes into the decision log, the LLM gets the name without it.
+    """
+
+    scenario_id, name = split_name(process[1] if process else None)
+
+    return {
+        "process_context": {
+            "name": name,
+            "description": process[2] if process else None,
+        },
+        "autonomy_level": (process[5] if process else None) or "L1",
+        "scenario_id": scenario_id,
+    }
+
+
 def _load_context(process_id: str | None) -> dict:
     """Chatverlauf und Prozessdaten für den State laden."""
 
@@ -217,16 +240,9 @@ def _load_context(process_id: str | None) -> dict:
     # (wurde vor dem Start schon gespeichert) und steckt bereits in "instruction".
     history = [{"role": r[0], "content": r[1]} for r in reversed(rows)][:-1]
 
-    process = ProcessService.get_process(process_id)
-    # get_process: (id, name, description, status, created_at, autonomy_level)
-
     return {
         "chat_history": history,
-        "process_context": {
-            "name": process[1] if process else None,
-            "description": process[2] if process else None,
-        },
-        "autonomy_level": (process[5] if process else None) or "L1",
+        **_process_fields(ProcessService.get_process(process_id)),
     }
 
 
@@ -255,14 +271,28 @@ def _pending_interrupt(graph, config: dict):
     return None
 
 
-def _new_run_input(instruction: str, process_id: str | None, trigger_context: TriggerContext | None = None,) -> dict:
-    """Start state of a new run on the thread of this chat."""
+def _previous_playbook(graph, config: dict) -> str | None:
+    """The playbook of the last run of this chat (a short answer keeps it)."""
+    try:
+        return previous_playbook((graph.get_state(config).values or {}).get("history"))
+    except Exception:                    # only a hint for the selection
+        return None
+
+
+def _new_run_input(instruction: str, process_id: str | None, trigger_context: TriggerContext | None = None,
+                   previous: str | None = None, writer: dict | None = None) -> dict:
+    """Start state of a new run on the thread of this chat.
+    previous: the playbook of the last run (_previous_playbook).
+    writer: who wrote the message (services/user_service.py), {} if no person did."""
+
+    writer = writer or {}
 
     state = {
         **RESET_FIELDS,
         "instruction": instruction,
         "process_id": process_id,
         "available_tools": tool_registry.get_specs(),
+        "writer": writer,
         **_load_context(process_id),
     }
     context = (
@@ -277,7 +307,7 @@ def _new_run_input(instruction: str, process_id: str | None, trigger_context: Tr
     )
 
     # The process playbook is chosen once per run, all nodes use it.
-    playbook_id, how = select_for_run(state)
+    playbook_id, how = select_for_run(state, previous)
     state["playbook_id"] = playbook_id
     state["history"] = [{"event": "run_started", "playbook_id": playbook_id,
                          "playbook_selection": how,
@@ -285,7 +315,8 @@ def _new_run_input(instruction: str, process_id: str | None, trigger_context: Tr
                          "timestamp": datetime.now(timezone.utc).isoformat(), "trigger": context.source,
                          "trigger_type": context.trigger_type,
                          "event_type": context.event_type,
-                         "event_id": context.event_id, }]
+                         "event_id": context.event_id,
+                         "writer": writer.get("name"), "writer_role": writer.get("role"), }]
     return state
 
 
@@ -379,7 +410,9 @@ def _stream(graph, graph_input, config: dict, state: dict, process_id: str | Non
 
 
 def _config(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 200}
+    # Six nodes per plan step: an order with several items that have to be baked
+    # has more than 30 steps before the first pause.
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 600}
 
 
 class AgentService:
@@ -404,6 +437,11 @@ class AgentService:
         return ActivityService.get(process_id)
 
     @staticmethod
+    def state_of(process_id: str) -> dict:
+        """The saved state of this chat (plan, step results, documents ...)."""
+        return dict(get_graph().get_state(_config(process_id)).values or {})
+
+    @staticmethod
     def pending_interrupt(process_id: str) -> dict | None:
         """Payload of the pause this chat waits in (wait / approval), or None."""
         return _pending_interrupt(get_graph(), _config(process_id))
@@ -421,8 +459,13 @@ class AgentService:
         notify=None,
         new_run: bool = False,
         trigger_context: TriggerContext | None = None,
+        writer: dict | None = None,
     ):
-        """Start a new run or resume an interrupted process."""
+        """
+        Start a new run or resume an interrupted process.
+        writer: who wrote this message (services/user_service.py). An answer
+        can come from another person than the request.
+        """
 
         if not instruction or not instruction.strip():
             raise ValueError("Instruction must not be empty.")
@@ -442,7 +485,8 @@ class AgentService:
 
             # Resume the existing interrupted run.
             graph_input = Command(
-                resume=_resume_value(instruction, payload)
+                resume=_resume_value(instruction, payload),
+                update={"writer": writer} if writer else None,
             )
 
             state = dict(
@@ -457,6 +501,8 @@ class AgentService:
                 graph_input = _new_run_input(
                     instruction,
                     process_id,
+                    previous=_previous_playbook(graph, config),
+                    writer=writer,
                 )
 
             else:
@@ -465,6 +511,8 @@ class AgentService:
                     instruction,
                     process_id,
                     trigger_context=trigger_context,
+                    previous=_previous_playbook(graph, config),
+                    writer=writer,
                 )
 
             state = dict(graph_input)

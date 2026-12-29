@@ -14,7 +14,7 @@ class GovernanceFields(TypedDict, total=False):
 
     # Context
     process_id: str                   # process_list.id (uuid)
-    scenario_id: str                  # test scenario, for ground truth
+    scenario_id: str | None           # test case, e.g. "T01" (Governance/scenario.py)
     autonomy_level: str               # "L1" | "L2" | "L3"
     trigger: str                      # "chat" | "auto"
 

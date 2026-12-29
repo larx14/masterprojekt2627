@@ -1,6 +1,6 @@
 from config.clock import iso_utc
 from fastapi import APIRouter, BackgroundTasks, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from services.process_service import ProcessService
 from services.chat_service import ChatService
@@ -12,6 +12,8 @@ router = APIRouter(prefix="/processes", tags=["Chat"])
 
 class ChatMessage(BaseModel):
     message: str
+    # ERPNext user logged in on the chat page (services/user_service.py)
+    user: str | None = Field(default=None, max_length=140)
 
 
 
@@ -33,7 +35,7 @@ def send_message(process_id: str, request: ChatMessage, background_tasks: Backgr
         )
 
     ChatService.save_message(process_id, "user", request.message)
-    background_tasks.add_task(ChatService.run_agent, process_id, request.message)
+    background_tasks.add_task(ChatService.run_agent, process_id, request.message, user=request.user)
 
     return {"status": "started"}
 

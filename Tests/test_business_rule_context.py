@@ -3119,3 +3119,115 @@ def test_missing_substitution_data_blocks_order():
 
     assert has_blocking_rule_hit([result]) is True
 
+
+# --------------------------------------------------
+# What the agent really sends (without the fields ERPNext adds on save)
+# --------------------------------------------------
+
+def test_new_order_without_currency_and_total():
+
+    action = {
+        "tool": "erp_create",
+        "args": {
+            "doctype": "Purchase Order",
+            "data": {
+                "supplier": "S",
+                "items": [
+                    {"item_code": "RM-004", "qty": 7.5, "rate": 3.5},
+                ],
+            },
+        },
+    }
+
+    assert purchase_order_commitment(action, {}) == Decimal("26.25")
+
+    action["args"]["data"]["currency"] = "USD"
+
+    with pytest.raises(ValueError):
+        purchase_order_commitment(action, {})
+
+
+def test_only_items_with_a_maximum_need_a_forecast(
+    stock_coverage_config,
+    stock_purchase_order,
+):
+    """Salt has neither a maximum in policy/rules.yaml nor a forecast."""
+
+    stock_purchase_order["args"]["data"]["items"][0]["item_code"] = "RM-005"
+
+    facts = {}
+
+    load_stock_coverage_facts(
+        action=stock_purchase_order,
+        facts=facts,
+        source=StaticSource(),
+        business_cfg=stock_coverage_config,
+    )
+
+    assert facts["projected_stock_coverage_days"] == {}
+
+    assert rule_max_stock_coverage(
+        _flat(stock_purchase_order), "draft", facts, stock_coverage_config,
+    ) is None
+
+
+@pytest.mark.parametrize(
+    "doctype, row, expected",
+    [
+        ("Sales Order", {}, 1),                       # stock unit
+        ("Sales Order", {"uom": "Bag"}, 25),
+        ("Purchase Order", {"uom": "Kg"}, 1),
+        ("Purchase Order", {}, None),                 # stock unit, no lookup needed
+        ("Purchase Order", {"uom": "Box"}, None),     # unknown unit: the rule stops it
+        ("Sales Order", {"conversion_factor": 5}, 5),
+    ],
+)
+def test_conversion_factor_of_a_new_order(doctype, row, expected):
+
+    source = StaticSource(documents={
+        ("Item", "X"): {
+            "name": "X",
+            "stock_uom": "Kg",
+            "uoms": [{"uom": "Bag", "conversion_factor": 25}],
+        },
+    })
+
+    action = {
+        "args": {
+            "doctype": doctype,
+            "data": {"items": [{"item_code": "X", "qty": 1, **row}]},
+        },
+    }
+
+    result = rule_context.with_conversion_factors(action, source)
+
+    assert result["args"]["data"]["items"][0].get("conversion_factor") == expected
+
+
+def test_payment_of_a_customer_needs_no_liquidity_check():
+
+    action = {
+        "args": {
+            "doctype": "Payment Entry",
+            "data": {
+                "company": "Test Company",
+                "payment_type": "Receive",
+                "paid_amount": 45.5,
+            },
+        },
+    }
+
+    facts = {}
+
+    load_liquidity_facts(
+        action=action,
+        facts=facts,
+        source=StaticSource(),
+        business_cfg={},
+    )
+
+    assert facts == {}
+
+    assert rule_liquidity_reserve(
+        _flat(action), "payment", facts, {},
+    ) is None

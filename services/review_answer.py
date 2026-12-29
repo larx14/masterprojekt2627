@@ -4,7 +4,9 @@ into the answer format of human_review (Agent/nodes/human_review_node.py):
 
     {"action": "approve"}
     {"action": "select", "index": 1}          # index into payload["options"]
-    {"action": "reject", "comment": "..."}
+    {"action": "revise", "change": "50 Kg"}   # the content is wrong
+    {"action": "reject", "comment": "..."}    # the proposal is wrong
+    {"action": "cancel", "comment": "..."}    # just stop, no judgement
     {"action": "provide_info", "info": {...}}
     {"action": "unknown", "comment": "..."}   # not understood -> asked again
 
@@ -12,23 +14,26 @@ Simple rules instead of an LLM: fast, free and traceable. Words are
 compared as whole words, so "Japan" is not read as "ja".
 
 Missing information (type needs_human):
-- only a cancel word ("abbrechen", "cancel", "nein") -> reject
+- only a stop word ("abbrechen", "cancel")          -> cancel
+- only "nein", "ablehnen", "reject"                 -> reject
 - only a number from the suggestion list            -> that value
 - the ID or the name of exactly one suggestion
   ("RM-001", "1. RM-001 (Wheat Flour 550)", "rye")  -> that value
   (not with a negation: "nicht RM-001")
 - anything else (also "nicht 10, sondern 15 kg")    -> the text as information
 
-Escalation:
-- a cancel word anywhere                            -> reject
+Escalation: every answer is also a data point of the correction rate, so
+only clear answers count. Everything mixed is asked again, nothing runs.
+- "change: 50 kg", "ändern: 50 kg", "ändere die Menge auf 50 kg" -> revise
+- "cancel ...", "abbrechen ...", only "stop"         -> cancel
+- "reject ...", "ablehnen ...", only "nein"          -> reject
 - a pure choice ("2", "Option 2", "nimm 2", "ja 2") -> select the option with
   that number AS SHOWN IN THE CHAT (only executable options are numbered,
   see Governance.chat_format.executable_options)
 - negation before an approval ("nicht freigeben")   -> reject
-- approval before a negation ("ja, aber nicht ...") -> ask again
-- an approval ("ja", "passt", "ok"); other numbers in the sentence
-  (e.g. "ja passt, 10 kg") are ignored              -> approve
-- anything else                                     -> ask again
+- only an approval ("ja", "passt", "ok, mach das so") -> approve
+- anything else, above all an approval with a condition or a value
+  ("ja, aber 50 kg", "50 kg statt 25", "nein, 50 kg") -> ask again
 
 An answer that is not understood is not an error: human_review asks
 again (max. 3 times, then the step counts as rejected without a label).
@@ -37,15 +42,33 @@ again (max. 3 times, then the step counts as rejected without a label).
 import re
 from typing import Any
 
-from Governance.chat_format import executable_options, numbered_suggestions
+from Governance.chat_format import approvable, executable_options, numbered_suggestions
 
 
-CANCEL_WORDS = frozenset({
-    "cancel", "reject", "abort", "stop", "no", "nope",
-    "abbrechen", "abbruch", "ablehnen", "nein", "stopp",
-})
+# Just stop: no judgement of the proposal
+STOP_WORDS = frozenset({"cancel", "abort", "stop", "stopp", "abbrechen", "abbruch"})
 
-NEGATION_WORDS = frozenset({"not", "don't", "dont", "never", "nicht", "nie"})
+# The proposal is wrong
+REJECT_WORDS = frozenset({"reject", "rejected", "no", "nope", "ablehnen", "abgelehnt", "nein", "nee"})
+
+CANCEL_WORDS = STOP_WORDS | REJECT_WORDS
+WRONG_WORDS = frozenset({"falsch", "wrong"})
+
+# Clear also with a reason behind them ("ablehnen, falscher Lieferant")
+COMMANDS = {
+    "cancel": "cancel", "abort": "cancel", "abbrechen": "cancel", "abbruch": "cancel",
+    "reject": "reject", "rejected": "reject", "ablehnen": "reject", "abgelehnt": "reject",
+}
+
+# "change: 50 kg", "bitte anpassen: 50 kg", "nein, ändern: 50 kg"
+CHANGE = re.compile(
+    r"^\W*(?:(?:bitte|please|nein|no|ja|yes|ok|okay)\W+)*"
+    r"(änder\w*|aender\w*|anpass\w*|korrektur|korrigier\w*|change|adjust|edit|correction)\b"
+    r"\s*(:?)\s*(.*)$",
+    re.IGNORECASE | re.DOTALL)
+
+NEGATION_WORDS = frozenset({"not", "don't", "dont", "never", "nicht", "nie", "kein", "keine", "keinen",
+                            "nichts", "nothing"})
 
 APPROVE_WORDS = frozenset({
     "approve", "approved", "yes", "yep", "ok", "okay", "go", "confirm", "confirmed", "sure",
@@ -61,6 +84,15 @@ CHOICE_WORDS = frozenset({
 
 # Polite words that may stand next to a cancel word ("abbrechen bitte")
 FILLER_WORDS = frozenset({"bitte", "please", "danke", "thanks", "einfach"})
+
+# Words that change nothing about an approval or a rejection ("ja, mach das so")
+HARMLESS_WORDS = FILLER_WORDS | frozenset({
+    "das", "es", "so", "dann", "alles", "gut", "super", "perfekt", "prima", "gerne", "gern", "du", "kannst",
+    "ich", "bin", "damit", "für", "mich", "von", "mir", "aus", "stimmt", "sieht", "ist", "leider",
+    "machen", "tun", "bestellen", "buchen", "ausführen", "der", "die", "den", "vorschlag", "bestellung",
+    "it", "that", "this", "the", "is", "do", "all", "good", "great", "fine", "right", "looks", "ahead",
+    "proposal", "order",
+})
 
 # Phrases that contain a cancel/negation word but mean the opposite
 APPROVING_PHRASES = ("no problem", "no worries", "kein problem")
@@ -91,6 +123,28 @@ def _choice(words: list[str]) -> int | None:
     if all(w.isdigit() or w in CHOICE_WORDS or _is_approval(w) for w in words):
         return int(numbers[0])
     return None
+
+
+def _change(text: str) -> str | None:
+    """
+    What should be different ("change: 50 kg" -> "50 kg"), None if this is
+    no request for a change, "" if it does not say what.
+    """
+
+    match = CHANGE.match(text)
+    if not match:
+        return None
+    word, colon, rest = match[1], match[2], match[3].strip()
+    if colon:
+        return rest
+
+    # Without a colon it has to be a whole request: "ändere die Menge auf 50 kg",
+    # but not "ändern", "Änderung passt" or "nichts ändern"
+    words = _words(rest)
+    if any(w in NEGATION_WORDS or _is_approval(w) for w in words):
+        return ""
+    said = [w for w in words if w not in HARMLESS_WORDS]
+    return f"{word} {rest}" if len(said) > 1 or any(c.isdigit() for c in rest) else ""
 
 
 def _label(value: dict[str, Any]) -> str:
@@ -136,17 +190,27 @@ def _named_suggestion(text: str, words: list[str],
     return None
 
 
+def _refusal(words: list[str], refusing: frozenset[str], harmless: frozenset[str]) -> str | None:
+    """'cancel' or 'reject' if the answer is nothing but that, else None."""
+
+    if not any(w in refusing for w in words) or not all(w in refusing or w in harmless for w in words):
+        return None
+    return "cancel" if any(w in STOP_WORDS for w in words) else "reject"
+
+
 def parse_review_answer(text: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Answer for human_review from the chat text (see module doc)."""
 
-    words = _words(text or "")
+    text = text or ""
+    words = _words(text)
+    unknown = {"action": "unknown", "comment": text}
 
     # Missing information: approve is not allowed (human_review),
     # the answer is passed on as information and the step is prepared again.
     if payload.get("type") == "needs_human":
-        if words and all(w in CANCEL_WORDS or w in FILLER_WORDS for w in words) \
-                and any(w in CANCEL_WORDS for w in words):
-            return {"action": "reject", "comment": text}
+        refusal = _refusal(words, CANCEL_WORDS, FILLER_WORDS)
+        if refusal:
+            return {"action": refusal, "comment": text}
 
         choices = numbered_suggestions(payload.get("suggestions"))
         if len(words) == 1 and words[0].isdigit() and 1 <= int(words[0]) <= len(choices):
@@ -161,8 +225,14 @@ def parse_review_answer(text: str, payload: dict[str, Any]) -> dict[str, Any]:
         return {"action": "provide_info", "info": {"answer": text}}
 
     # Escalation
-    if any(w in CANCEL_WORDS for w in words):
-        return {"action": "reject", "comment": text}
+    change = _change(text)
+    if change is not None:
+        return {"action": "revise", "change": change} if change else unknown
+
+    command = next((COMMANDS.get(w) for w in words if w not in FILLER_WORDS), None)
+    refusal = command or _refusal(words, CANCEL_WORDS | WRONG_WORDS, HARMLESS_WORDS)
+    if refusal:
+        return {"action": refusal, "comment": text}
 
     number = _choice(words)
     if number is not None:
@@ -173,7 +243,12 @@ def parse_review_answer(text: str, payload: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(index, int):
                 index = (payload.get("options") or []).index(option)
             return {"action": "select", "index": index}
-        return {"action": "unknown", "comment": text}
+        return unknown
+
+    # From here on only plain answers: any other word or number ("ja, aber
+    # nur 10 kg") could be a condition the proposal does not fulfil.
+    if not all(_is_approval(w) or w in NEGATION_WORDS or w in HARMLESS_WORDS for w in words):
+        return unknown
 
     negation = _first(words, lambda w: w in NEGATION_WORDS)
     approval = _first(words, _is_approval)
@@ -181,9 +256,13 @@ def parse_review_answer(text: str, payload: dict[str, Any]) -> dict[str, Any]:
     if negation is not None:
         if approval is None or negation < approval:
             return {"action": "reject", "comment": text}
-        return {"action": "unknown", "comment": text}
+        return unknown
 
-    if approval is not None:
-        return {"action": "approve"}
+    if approval is None:
+        return unknown
 
-    return {"action": "unknown", "comment": text}
+    # Most samples were invalid, but one option is shown as the proposal
+    option = approvable(payload)
+    if option and option is not payload["options"][0]:
+        return {"action": "select", "index": option["index"]}
+    return {"action": "approve"}

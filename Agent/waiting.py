@@ -1,5 +1,6 @@
 """
-Waiting for business events (goods arrived, invoice arrived).
+Waiting for business events (goods arrived, invoice arrived, production
+finished, raw materials available).
 
 In a real company the Purchase-to-Pay process does not run in one go:
 after the Purchase Order the bakery waits for the delivery, after the
@@ -13,6 +14,11 @@ The agent only waits if it has already written something in this run
 (e.g. submitted the Purchase Order a moment ago). If the employee starts
 a run with the goods receipt ("the flour has arrived, book it"), the
 message itself is the confirmation and there is nothing to wait for.
+A stage with "always: true" (production) is never skipped: it waits even
+if the run starts with it, unless the employee's message is the
+confirmation ("MFG-WO-2026-00052 ist fertig"), and it waits already before
+the document is prepared (erp_map), because the reported quantity goes
+into the preparation.
 
 Answers are read with simple word rules instead of an LLM (fast, free
 and traceable), like services/review_answer.py.
@@ -21,7 +27,7 @@ and traceable), like services/review_answer.py.
 import re
 from typing import Any
 
-from Agent.playbooks import stage_for_step
+from Agent.playbooks import playbook_stages, stage_for_step
 from Agent.texts import doctype_name, join_words, localized, t
 
 
@@ -104,9 +110,37 @@ def answer_text(answer: Any) -> str:
 
 EVENT_SOURCES: dict[str, Any] = {}
 
+# Events the agent can check itself (raw materials in the warehouse,
+# services/material_supply.py): the source decides before every step of the
+# stage. A confirmation in the chat only makes the agent look again.
+# {event: explain(state, stage) -> what is missing, a sentence for the chat}
+CHECKED_EVENTS: dict[str, Any] = {}
 
-def register_event_source(event: str, source) -> None:
+
+def register_event_source(event: str, source, explain=None) -> None:
     EVENT_SOURCES[event] = source
+    if explain is not None:
+        CHECKED_EVENTS[event] = explain
+
+
+def _event(stage: dict[str, Any] | None) -> str | None:
+    return ((stage or {}).get("waits_for") or {}).get("event")
+
+
+def checked_by_agent(stage: dict[str, Any] | None) -> bool:
+    return _event(stage) in CHECKED_EVENTS
+
+
+def explain_missing(state: dict[str, Any], stage: dict[str, Any]) -> str:
+    """Why the agent still waits for an event it checks itself ("" = nothing to say)."""
+    explain = CHECKED_EVENTS.get(_event(stage))
+    if explain is None:
+        return ""
+    try:
+        return explain(state, stage) or ""
+    except Exception as exc:              # the agent waits anyway, only without the detail
+        print(f"event {_event(stage)}: {type(exc).__name__}: {exc}")
+        return ""
 
 
 def check_event_sources(state: dict[str, Any], stage: dict[str, Any]) -> dict[str, Any] | None:
@@ -143,6 +177,37 @@ def is_stage_step(state: dict[str, Any], step: dict[str, Any] | None) -> bool:
     return is_write_step(state, step) and step.get("tool") in STAGE_TOOLS
 
 
+def never_skipped(stage: dict[str, Any] | None) -> bool:
+    """waits_for.always: true (see module doc)."""
+    return ((stage or {}).get("waits_for") or {}).get("always") is True
+
+
+def _confirmed(state: dict[str, Any], playbook: dict[str, Any] | None, stage: dict[str, Any]) -> bool:
+    """The event of this stage was confirmed in this run, and no document of an
+    earlier stage was written since (e.g. the Work Order of a second item: its
+    production has not been reported yet)."""
+
+    if stage["id"] not in (state.get("waited_stages") or []):
+        return False
+    plan, results = state.get("plan") or [], state.get("step_results") or {}
+    step_id = next((e.get("step_id") for e in reversed(state.get("history") or [])
+                    if e.get("event") == "wait_confirmed" and e.get("stage") == stage["id"]), None)
+    start = next((i for i, s in enumerate(plan) if s.get("id") == step_id), len(plan))
+    order = [s["id"] for s in playbook_stages(playbook)]
+    earlier = set(order[:order.index(stage["id"])]) if stage["id"] in order else set()
+    return not any(
+        (results.get(s.get("id")) or {}).get("status") == "completed" and is_stage_step(state, s)
+        and (stage_for_step(playbook, s) or {}).get("id") in earlier
+        for s in plan[start:]
+    )
+
+
+def _confirmed_by_message(state: dict[str, Any], stage: dict[str, Any]) -> bool:
+    """The employee started this run with the confirmation itself."""
+    source = (state.get("trigger_context") or {}).get("source") or "human"
+    return source == "human" and parse_wait_answer(state.get("instruction") or "", stage) == "confirmed"
+
+
 def wrote_in_this_run(state: dict[str, Any], playbook: dict[str, Any] | None = None,
                       stage: dict[str, Any] | None = None) -> bool:
     """True if a write step of this run was executed successfully.
@@ -176,29 +241,43 @@ def stage_to_wait_for(
       (otherwise the employee started this stage himself, e.g. "the money
       has arrived" or a payment from the order portal, see module docstring).
 
-    Exception: a stage only the warehouse may confirm (waits_for.manual false,
-    goods receipt / goods issue) ALWAYS waits, also if the run starts with it
-    ("continue with the delivery" in the chat must not book the Delivery Note
-    without the warehouse). Only a run started by the warehouse report itself
-    (trigger context channel warehouse_portal, event type = this event) is
-    the confirmation and goes on.
+    Exceptions:
+    - A stage only the warehouse may confirm (waits_for.manual false, goods
+      receipt / goods issue) ALWAYS waits, also if the run starts with it
+      ("continue with the delivery" in the chat must not book the Delivery
+      Note without the warehouse). Only a run started by the warehouse report
+      itself (trigger context channel warehouse_portal, event type = this
+      event) is the confirmation and goes on.
+    - A stage with "always: true" (production) waits already before erp_map
+      and also if the run starts with it, unless the employee's message
+      confirms the event.
+    - An event the agent checks itself (raw materials): the stage is returned
+      before every step, its event source decides (event_wait_node.py).
     """
-
-    if not is_stage_step(state, step):
-        return None
 
     stage = stage_for_step(playbook, step)
     if not stage or not isinstance(stage.get("waits_for"), dict):
         return None
 
-    if stage["id"] in (state.get("waited_stages") or []):
+    prepares = never_skipped(stage) and step.get("tool") == "erp_map_document"
+    if not (is_stage_step(state, step) or prepares):
         return None
 
-    if not wrote_in_this_run(state, playbook, stage):
-        if not warehouse_only(stage) or started_by_warehouse(state, stage):
-            return None
+    if checked_by_agent(stage):
+        return stage
 
-    return stage
+    if _confirmed(state, playbook, stage):
+        return None
+
+    if wrote_in_this_run(state, playbook, stage):
+        return stage
+
+    # The run starts with this stage
+    if warehouse_only(stage):
+        return None if started_by_warehouse(state, stage) else stage
+    if never_skipped(stage):
+        return None if _confirmed_by_message(state, stage) else stage
+    return None
 
 
 def warehouse_only(stage: dict[str, Any]) -> bool:
@@ -217,24 +296,26 @@ def started_by_warehouse(state: dict[str, Any], stage: dict[str, Any]) -> bool:
 def new_documents(state: dict[str, Any]) -> list[dict[str, str]]:
     """
     Documents written in this run that the employee has not been told
-    about yet (not in announced_documents), in plan order, one per DocType.
+    about yet (not in announced_documents), in plan order.
     """
 
     announced = set(state.get("announced_documents") or [])
     results = state.get("step_results") or {}
-    found: dict[str, str] = {}
+    found: dict[str, str] = {}                  # name -> DocType (created and submitted: once)
     for step in state.get("plan") or []:
         record = results.get(step.get("id")) or {}
         result = record.get("result")
         if (record.get("status") == "completed" and is_stage_step(state, step)
                 and isinstance(result, dict) and result.get("doctype") and result.get("name")
                 and result["name"] not in announced):
-            found[result["doctype"]] = result["name"]
-    return [{"doctype": d, "name": n} for d, n in found.items()]
+            found.setdefault(result["name"], result["doctype"])
+    return [{"doctype": d, "name": n} for n, d in found.items()]
 
 
-def wait_payload(state: dict[str, Any], stage: dict[str, Any], note: str | None = None) -> dict[str, Any]:
-    """What the interrupt sends to the chat (formatted by format_wait)."""
+def wait_payload(state: dict[str, Any], stage: dict[str, Any], note: str | None = None,
+                 details: str = "") -> dict[str, Any]:
+    """What the interrupt sends to the chat (formatted by format_wait).
+    details: what is missing (events the agent checks itself)."""
 
     waits_for = stage.get("waits_for") or {}
     return {
@@ -245,11 +326,13 @@ def wait_payload(state: dict[str, Any], stage: dict[str, Any], note: str | None 
         "event": waits_for.get("event"),
         "say": localized(waits_for.get("say") or waits_for.get("ask")),
         "created": new_documents(state),
+        "details": details,
         "note": note,
         "button": localized(waits_for.get("button")),
         "reply": localized(waits_for.get("reply")),
         # "email": continues by itself when the invoice e-mail arrives,
-        # "warehouse": when the warehouse page releases the goods movement
+        # "warehouse": when the warehouse page releases the goods movement,
+        # "stock": when the raw materials are in stock
         "auto": waits_for.get("source"),
         "manual": waits_for.get("manual", True) is not False,
     }
@@ -267,17 +350,22 @@ def format_wait(payload: dict[str, Any]) -> str:
     if payload.get("note"):
         parts.append(payload["note"])
     else:
-        docs = [f"{_article(d['doctype'])}{doctype_name(d['doctype'])} {d['name']}"
+        docs = [f"{_article(d['doctype'])}{_accusative(d['doctype'])} {d['name']}"
                 for d in payload.get("created") or []]
         if docs:
             parts.append(t("created_one", docs=join_words(docs)))
+        if payload.get("details"):
+            parts.append(payload["details"])
     if payload.get("say"):
         parts.append(payload["say"])
     return " ".join(parts)
 
 
 # German articles for "Ich habe die Bestellung ... angelegt"
-_ARTICLES_DE = {"Purchase Receipt": "den ", "Payment Entry": "die ", "Supplier": "den ", "Item": "den "}
+_ARTICLES_DE = {"Purchase Receipt": "den ", "Payment Entry": "die ", "Supplier": "den ", "Item": "den ",
+                "Customer": "den ", "Quotation": "das ", "Sales Order": "den ", "Delivery Note": "den ",
+                "Work Order": "den "}
+_ACCUSATIVE_DE = {"Supplier": "Lieferanten", "Customer": "Kunden"}
 
 
 def _article(doctype: str) -> str:
@@ -285,6 +373,11 @@ def _article(doctype: str) -> str:
     if LANG != "de":
         return "the "
     return _ARTICLES_DE.get(doctype, "die ")
+
+
+def _accusative(doctype: str) -> str:
+    from Agent.texts import LANG
+    return (LANG == "de" and _ACCUSATIVE_DE.get(doctype)) or doctype_name(doctype)
 
 
 def note_for(kind: str) -> str:

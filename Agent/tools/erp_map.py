@@ -53,7 +53,7 @@ def get_map_tool_specs() -> list[dict[str, Any]]:
             "- Work Order -> Stock Entry: {\"purpose\": \"Material Transfer for Manufacture\" "
             "(raw materials to production) or \"Manufacture\" (finished goods produced), "
             "\"qty\": <number>}\n"
-            "- all other mappings: {}\n"
+            "- all other mappings (e.g. Material Request -> Stock Entry, goods for a branch): {}\n"
             "Prices, quantities, dates, invoice numbers and payment references are NOT "
             "mapping_args; they are set in the following erp_create step.\n"
             f"{render_mapping_overview()}"

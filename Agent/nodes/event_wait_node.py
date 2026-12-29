@@ -17,6 +17,10 @@ the state; the next chat message resumes the graph here
     not yet / not understood                  -> wait again
     cancel ("abbrechen", "stop")              -> end the run (Finalizer)
 
+Events the agent checks itself (raw materials in stock, "checked" in
+Agent/waiting.py): the event source decides before every step of the
+stage. "Ist da" in the chat only makes the agent look again.
+
 The same on every autonomy level: waiting is part of the process,
 not a governance decision.
 """
@@ -27,7 +31,10 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from Agent.playbooks import playbook_for_state
-from Agent.waiting import note_for, answer_text, chat_confirm_refused, check_event_sources, new_documents, parse_wait_answer, stage_to_wait_for, wait_payload
+from Agent.waiting import (
+    answer_text, chat_confirm_refused, check_event_sources, checked_by_agent, explain_missing,
+    new_documents, note_for, parse_wait_answer, stage_to_wait_for, wait_payload,
+)
 
 
 def _now() -> str:
@@ -38,6 +45,10 @@ def _current(state: dict[str, Any]) -> dict[str, Any] | None:
     plan = state.get("plan") or []
     index = state.get("current_step", 0)
     return plan[index] if isinstance(index, int) and 0 <= index < len(plan) else None
+
+
+def _from_chat(answer: Any) -> bool:
+    return not isinstance(answer, dict) or answer.get("source", "chat") == "chat"
 
 
 def event_wait(state: dict[str, Any]) -> dict:
@@ -55,14 +66,25 @@ def event_wait(state: dict[str, Any]) -> dict:
     # came before the goods)? Then there is nothing to wait for.
     answer = check_event_sources(state, stage)
     kind = parse_wait_answer(answer, stage) if answer else None
+    checked = checked_by_agent(stage)
 
+    if checked and kind == "confirmed" and stage["id"] in (state.get("waited_stages") or []):
+        return {"status": "ready"}               # next step of the stage: still true
+
+    # What is missing, for the chat (raw materials: also starts the purchase)
+    details = explain_missing(state, stage) if kind is None else ""
+
+    told = []                                   # documents named in the wait message
     note = state.get("wait_note") or None       # e.g. "invoice not booked, clarify it"
     while kind not in ("confirmed", "cancel"):
-        answer = interrupt(wait_payload(state, stage, note))
+        told = [d["name"] for d in new_documents(state)]
+        answer = interrupt(wait_payload(state, stage, note, details))
         kind = parse_wait_answer(answer, stage)
         if chat_confirm_refused(answer, kind, stage):
             kind = "warehouse_only"              # only the warehouse page may confirm
         note = note_for(kind)
+        if checked and kind == "confirmed" and _from_chat(answer):
+            kind, note = "not_yet", details      # looked again above: still missing
 
     waits_for = stage.get("waits_for") or {}
     event = waits_for.get("event")
@@ -88,23 +110,24 @@ def event_wait(state: dict[str, Any]) -> dict:
     # The confirmation can carry values for the next documents
     # ("received, only 18 kg", "invoice number KF-INV-4300"). The Action
     # Preparer reads them as KNOWN FACTS (employee_notes win, rule 2a).
+    # What the agent checked itself is no note of the employee.
     facts = dict(state.get("facts") or {})
-    notes = dict(facts.get("employee_notes") or {})
-    notes[stage["id"]] = text
-    facts["employee_notes"] = notes
+    if not checked:
+        notes = dict(facts.get("employee_notes") or {})
+        notes[stage["id"]] = text
+        facts["employee_notes"] = notes
 
-    # Structured data of the event (e.g. the parsed invoice) for the Action
-    # Preparer and the hard rules: facts["invoice"]
-    if isinstance(answer, dict) and answer.get("event_data"):
-        facts[waits_for.get("fact") or event] = answer["event_data"]
+        # Structured data of the event (e.g. the parsed invoice) for the Action
+        # Preparer and the hard rules: facts["invoice"]
+        if isinstance(answer, dict) and answer.get("event_data"):
+            facts[waits_for.get("fact") or event] = answer["event_data"]
 
     update = {
         "wait_note": "",
         "status": "event_confirmed",
         "waited_stages": [*(state.get("waited_stages") or []), stage["id"]],
         # Told in the wait message, not repeated at the next wait
-        "announced_documents": [*(state.get("announced_documents") or []),
-                                *(d["name"] for d in new_documents(state))],
+        "announced_documents": [*(state.get("announced_documents") or []), *told],
         "facts": facts,
         "history": [{
             "event": "wait_confirmed", "stage": stage["id"], "wait_for": event,

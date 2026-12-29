@@ -363,3 +363,58 @@ def test_payment_started_by_the_customer_does_not_wait():
     state["plan"].insert(0, {"id": "s0", "tool": "erp_submit", "description": "Submit the Sales Invoice"})
     state["step_results"]["s0"] = {"status": "completed", "result": {"doctype": "Sales Invoice", "name": "I"}}
     assert stage_to_wait_for(state, state["plan"][2], playbook)["id"] == "payment"
+
+
+# ------------------------------------------------------------ production: never skipped
+
+PRODUCTION = get_playbook("production")
+BAKE = [
+    _step("w1", "erp_submit", "Submit the Work Order", "work_order"),
+    _step("m1", "erp_map_document", "Prepare the finished goods", "manufacture"),
+    _step("m2", "erp_create", "Create the Stock Entry", "manufacture"),
+    _step("w2", "erp_submit", "Submit the Work Order of the second item", "work_order"),
+    _step("n1", "erp_map_document", "Prepare the finished goods of the second item", "manufacture"),
+]
+
+
+def _baking(done, **extra):
+    return {"plan": deepcopy(BAKE), "available_tools": TOOLS,
+            "step_results": {s: {"status": "completed", "result": {}} for s in done}, **extra}
+
+
+def test_production_waits_before_the_quantity_is_prepared():
+    assert stage_to_wait_for(_baking(["w1"]), BAKE[1], PRODUCTION)["id"] == "manufacture"
+    # goods receipt: the preparation still runs before the event (as before)
+    state = _state(step_results={"s1": {"status": "completed", "result": {}}})
+    prepare = _step("x", "erp_map_document", "Prepare the Purchase Receipt", "goods_receipt")
+    assert stage_to_wait_for(state, prepare, P2P) is None
+
+
+@pytest.mark.parametrize("text, source, waits", [
+    ("MFG-WO-2026-00052 ist fertig", "human", False),          # the message is the report
+    ("Buche die Produktion", "human", True),
+    ("Die Produktion ist noch nicht fertig", "human", True),
+    ("Neue E-Mail: alles fertig", "mail", True),               # only an employee can report it
+])
+def test_run_that_starts_with_the_finished_goods(text, source, waits):
+    state = _baking([], instruction=text, trigger_context={"source": source})
+    assert bool(stage_to_wait_for(state, BAKE[1], PRODUCTION)) is waits
+
+
+def test_second_item_waits_again():
+    confirmed = {"waited_stages": ["manufacture"],
+                 "history": [{"event": "wait_confirmed", "stage": "manufacture", "step_id": "m1"}]}
+    assert stage_to_wait_for(_baking(["w1", "m1"], **confirmed), BAKE[2], PRODUCTION) is None
+    state = _baking(["w1", "m1", "m2", "w2"], **confirmed)
+    assert stage_to_wait_for(state, BAKE[4], PRODUCTION)["id"] == "manufacture"
+
+
+def test_every_created_document_is_named():
+    from Agent.waiting import new_documents
+    state = {"available_tools": TOOLS, "plan": [
+        _step("a", "erp_create", "Create the Work Order"), _step("b", "erp_submit", "Submit the Work Order"),
+        _step("c", "erp_create", "Create the second Work Order")], "step_results": {
+        s: {"status": "completed", "result": {"doctype": "Work Order", "name": n}}
+        for s, n in (("a", "MFG-WO-1"), ("b", "MFG-WO-1"), ("c", "MFG-WO-2"))}}
+    assert format_wait({"type": "wait", "created": new_documents(state)}) == (
+        "Ich habe den Arbeitsauftrag MFG-WO-1 und den Arbeitsauftrag MFG-WO-2 angelegt.")

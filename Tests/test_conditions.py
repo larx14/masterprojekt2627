@@ -233,3 +233,28 @@ def test_condition_evaluator_blocks_unresolved_dependency():
 
     assert updated["condition_result"] == "unknown"
     assert updated["status"] == "condition_unknown"
+
+
+def test_steps_after_a_skipped_document_are_skipped():
+    """The Planner sets the condition only on the first step of a production."""
+    from Agent.nodes.condition_evaluator_node import document_was_skipped
+
+    def step(sid, tool, description, *depends_on):
+        return {"id": sid, "tool": tool, "description": description, "depends_on": list(depends_on)}
+
+    plan = [
+        step("so", "erp_submit", "Submit the Sales Order"),
+        step("wo", "erp_create", "Create the Work Order", "so"),
+        step("wo_book", "erp_submit", "Submit the Work Order", "wo"),
+        step("se_map", "erp_map_document", "Prepare the Stock Entry from the Work Order", "wo_book"),
+        step("se", "erp_create", "Create the Stock Entry", "se_map"),
+        step("dn_map", "erp_map_document", "Prepare the Delivery Note from the Sales Order", "so", "se"),
+        step("dn", "erp_create", "Create the Delivery Note", "dn_map"),
+    ]
+    results = {"so": result("completed"), "dn_map": result("completed"),
+               **{s: {"status": "skipped"} for s in ("wo", "wo_book", "se_map", "se")}}
+    skipped = [s["id"] for s in plan if document_was_skipped(plan, s, results)]
+    assert skipped == ["wo_book", "se_map", "se"]          # the delivery goes on
+
+    results["wo"] = results["wo_book"] = result("completed")
+    assert not document_was_skipped(plan, plan[3], results)

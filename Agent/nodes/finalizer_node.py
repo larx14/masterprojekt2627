@@ -30,7 +30,9 @@ HUMAN_LABELS = {
     "approve": "approved",
     "select": "other option selected",
     "edit": "corrected",
+    "revise": "changed",
     "reject": "rejected",
+    "cancel": "stopped",
     "provide_info": "information provided",
 }
 
@@ -64,8 +66,9 @@ def determine_outcome(
         return "rejected"
 
     # The employee stopped the process while the agent waited for the
-    # goods or the invoice (event_wait_node). Nothing failed.
-    if state.get("status") == "wait_cancelled":
+    # goods or the invoice (event_wait_node) or at an approval without
+    # judging the proposal (human_review_node: cancel). Nothing failed.
+    if state.get("status") in ("wait_cancelled", "review_cancelled"):
         return "stopped"
 
     return "aborted"
@@ -83,6 +86,9 @@ def abort_reason(state: PlanningState) -> str:
     if status == "rejected":
         comment = (state.get("governance") or {}).get("human_comment")
         return "Rejected by a human" + (f": {comment}" if comment else ".")
+
+    if status == "review_cancelled":
+        return "The employee stopped the process at an approval."
 
     if status == "needs_human" and state.get("missing_info"):
         return "Missing information: " + ", ".join(state["missing_info"])

@@ -16,7 +16,7 @@ from langchain_core.output_parsers import PydanticOutputParser
 
 from Agent.context import format_documents, format_facts, format_process
 from Agent.models import Plan
-from Agent.nodes.planner_node import format_situation, playbook_fit_of
+from Agent.nodes.planner_node import format_situation, playbook_fit_of, with_condition_sources
 from Agent.prompts import CONDITION_RULES, DATA_RULES, PLAYBOOK_RULES, get_business_rules
 from Agent.state import PlanningState
 from Agent.texts import LANGUAGE_NAME
@@ -443,7 +443,7 @@ def replanner(state: PlanningState) -> dict:
     finished_tools = {s["id"]: s.get("tool") for s in finished}
 
     new_steps, dropped = prefix_new_steps(
-        [step.model_dump() for step in result.steps],
+        with_condition_sources([step.model_dump() for step in result.steps]),
         finished_tools,
         prefix=f"r{attempt}_"
     )

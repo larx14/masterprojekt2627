@@ -102,6 +102,37 @@ def test_overview():
     assert data["recent_decisions"][0]["summary"] == "erp_create · Purchase Order · RM-001 × 20 · Rhineland Mill GmbH"
 
 
+def test_overview_only_test_cases(monkeypatch):
+    """Processes by the number in the name, decisions by scenario_id; P01 is a simulation."""
+
+    asked = []
+
+    class TestCaseDb(FakeDb):
+        def execute(self, query, params=None):
+            q = " ".join(query.split())
+            if q.endswith("FROM public.process_list ORDER BY created_at DESC"):
+                return [(P1, "T01 Einkauf", None, "ACTIVE", NOW, "L2", None),
+                        (P2, "Test Zucker", None, "ACTIVE", NOW, "L2", None),
+                        (P2, "P01 Simulation", None, "ACTIVE", NOW, "L2", None)]
+            if "FROM public.decision_log" in q or "SELECT status FROM public.inbound_invoices" in q:
+                asked.append((q, params))
+            if "FROM public.decision_log" in q and "scenario_id LIKE %s" in q:
+                return [_decision(P1, "s1", "auto", 1.0, True)]
+            return super().execute(query, params)
+
+    monkeypatch.setattr(dashboard_service, "db", TestCaseDb())
+    data = DashboardService.overview(days=7, tests=True)
+    assert [p["name"] for p in data["processes"]] == ["T01 Einkauf"]
+    assert (data["kpis"]["decisions"], data["filters"]["tests"]) == (1, True)
+    assert asked[0][1][1] == "T%"
+    assert "process_id::text = ANY(%s)" in asked[1][0] and asked[1][1][1] == [P1]
+
+    asked.clear()
+    data = DashboardService.overview(days=7)
+    assert (len(data["processes"]), data["filters"]["tests"]) == (3, False)
+    assert all("scenario_id" not in q and "ANY" not in q and len(params) == 1 for q, params in asked)
+
+
 def test_overview_filtered_by_level():
     data = DashboardService.overview(days=7, level="L3")
     assert [p["name"] for p in data["processes"]] == ["Zucker"]
@@ -225,3 +256,50 @@ def test_overview_shows_who_started_the_process():
     assert (procs[P2]["origin"], procs[P2]["started_by"]) == ("unknown", "unknown")
     detail = DashboardService.process_detail(P1)
     assert detail["process"]["started_by"] == "unknown"            # 6-column row of the fake
+
+
+def test_calibration_views():
+    writes = [_w("auto", 1.0, True), _w("auto", 1.0, False), _w("auto", 0.8, True),
+              _w("escalate", 0.8, True, risk="submit"), _w("auto", 1.0, None, risk="payment")]
+    writes[0]["conf_verbal"] = 0.93
+    views = dashboard_service.calibration_views(writes)
+
+    consistency, verbal = views["all"]
+    # exact values: 0.8 and 1.0 are two points, not one bin
+    assert [(p["confidence"], p["accuracy"], p["n"]) for p in consistency["points"]] == [(0.8, 1.0, 2), (1.0, 0.5, 2)]
+    assert consistency["points"][1]["low"] < 0.5 < consistency["points"][1]["high"]
+    assert verbal["n"] == 1
+
+    draft, submit, payment = views["risk"]
+    assert (draft["n"], submit["n"], payment["n"], payment["points"]) == (3, 1, 0, [])
+    assert (draft["threshold"], submit["threshold"], payment["threshold"]) == (0.6, 0.8, None)
+    assert [c["key"] for c in views["mode"]] == ["single", "ensemble"]
+
+
+def test_overview_contains_calibration_views():
+    assert set(DashboardService.overview(days=7)["charts"]["calibration_views"]) == {"all", "risk", "mode"}
+
+
+def test_correction_view_has_the_numbers_of_the_report():
+    def order(qty):
+        return {"tool": "erp_create", "args": {"doctype": "Purchase Order", "data": {
+            "supplier": "X", "items": [{"item_code": "RM-001", "qty": qty}]}}}
+
+    base = {"process_id": "p", "risk": "draft", "tool": "erp_create", "autonomy_level": "L1", "rule_hits": []}
+    writes = [                                                                          # oldest first
+        {**base, "step_id": "s1", "decision": "escalate", "human_action": "revise", "corrected": True,
+         "chosen_action": order(25), "final_action": None},
+        {**base, "step_id": "s1", "decision": "escalate", "human_action": "approve", "corrected": False,
+         "rule_hits": ["employee_change"], "chosen_action": order(50), "final_action": order(50)},
+        {**base, "step_id": "s2", "decision": "escalate", "human_action": "approve", "corrected": False},
+        {**base, "step_id": "s3", "decision": "auto", "autonomy_level": "L3", "correct": False},
+    ]
+    view = dashboard_service.correction_view(writes[::-1])                              # the dashboard: newest first
+    assert (view["by_level"]["L1"]["n_reviews"], view["by_level"]["L1"]["correction_rate"]) == (2, 0.5)
+    assert view["by_level"]["L2"]["correction_rate"] is None
+    assert view["by_level"]["L3"]["correction_need"] == 1.0
+    assert view["fields"] == {"Menge": 1}
+
+
+def test_overview_contains_the_correction_rate():
+    assert set(DashboardService.overview(days=7)["charts"]["corrections"]) == {"all", "by_level", "fields"}

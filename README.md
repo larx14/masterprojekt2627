@@ -91,19 +91,28 @@ aus `MAIL_ALLOWED_SENDERS` (Standard: `INVOICE_ALLOWED_SENDERS`).
 Wiedervorlagen an ihren Prozess (später automatisch durch den Scheduler).
 `GET /agenda` zeigt alle offenen.
 
-## Verkaufen und Produzieren
+## Verkaufen, Produzieren, Filialen beliefern
 
-Neben Purchase-to-Pay gibt es zwei weitere Playbooks (`playbooks/`):
+Neben Purchase-to-Pay gibt es drei weitere Playbooks (`playbooks/`), aufgebaut wie der Einkauf:
 
-- `order_to_cash.yaml`: Anfrage → (Quotation) → Sales Order → Delivery Note → Sales Invoice → Payment Entry (Zahlungseingang)
+- `order_to_cash.yaml`: Anfrage → (Quotation) → Sales Order → bei Bedarf Produktion → Delivery Note → Sales Invoice → Payment Entry (Zahlungseingang)
 - `production.yaml`: Produktions-Check → Work Order → Stock Entry (Material an Produktion) → Stock Entry (Fertigware)
+- `branch_supply.yaml`: Material Request (Typ Material Transfer) → bei Bedarf Produktion → Stock Entry (Backstube an Filiale)
 
-Neue Werkzeuge (nur lesen):
+Die Produktionsschritte stehen nur in `production.yaml`. Verkauf und Filialbelieferung binden sie mit `- use: production` ein.
 
-- `erp_production_check(item, qty)`: Rezept (Standard-BOM), Bedarf je Rohstoff, Bestand, Fehlmengen, maximal produzierbare Menge
+**Welches Playbook?** (`Agent/playbooks.py`) Es entscheiden der Reihe nach: Belege des Prozesses, auslösendes Ereignis (`events`), Wörter der Nachricht (`strong_triggers` zählen 3 Punkte, `triggers` 1 Punkt), Chatverlauf, Default. Kurze Antworten („50 Stück“) behalten das Playbook des letzten Laufs.
+
+**Wartepunkte**: Material da (prüft der Agent selbst), Produktion fertig, Ware raus (nur Lager-Seite), Ware in der Filiale, Zahlung da. Die Produktion wartet immer auf die Fertigmeldung, auch für einen Kundenauftrag (`always: true`). „Fertig, aber nur 45“ bucht 45.
+
+**Fehlende Rohstoffe** (`services/material_supply.py`): Vor der Materialumlagerung prüft der Agent den Bestand für den Arbeitsauftrag. Fehlt etwas, startet er selbst einen Einkaufsprozess je Lieferant (gleiche Autonomiestufe, Herkunft „Autonom“, ganze Packungen, Mindestbestellwert). Sobald der Wareneingang gebucht ist, läuft die Produktion automatisch weiter (Scheduler, alle 30 s); der Einkauf läuft parallel bis zur Zahlung. Was das Lager schon erwartet, wird nicht doppelt bestellt.
+
+Werkzeuge dafür (nur lesen):
+
+- `erp_production_check(item, qty)`: Rezept (Standard-BOM), Bedarf je Rohstoff, Bestand, Fehlmengen, maximal produzierbare Menge; `needs_production` / `to_produce`: muss gebacken werden und wie viel (Bestand der Backstube, ohne Filialen)
 - `erp_situation_report(sections)`: Lagebericht in einem Aufruf – Lager (unter Sicherheitsbestand), offene/überfällige Bestellungen, offene/verspätete Kundenaufträge, offene Arbeitsaufträge, offene/überfällige Forderungen und Verbindlichkeiten, Bank-/Kassenstand, offene Wiedervorlagen und Mails. Fällt ein Bereich aus, kommen die anderen trotzdem (`errors`).
 
-`erp_create`/`erp_submit` können zusätzlich Customer, Quotation, Sales Order, Delivery Note, Sales Invoice, Work Order und Stock Entry. `erp_map` kann zusätzlich Quotation→Sales Order, Sales Order→Delivery Note/Sales Invoice, Delivery Note→Sales Invoice, Sales Invoice→Payment Entry und Work Order→Stock Entry (`mapping_args`: `purpose`, `qty`).
+`erp_create`/`erp_submit` können zusätzlich Customer, Quotation, Sales Order, Delivery Note, Sales Invoice, Work Order und Stock Entry. `erp_map` kann zusätzlich Quotation→Sales Order, Sales Order→Delivery Note/Sales Invoice, Delivery Note→Sales Invoice, Sales Invoice→Payment Entry, Work Order→Stock Entry (`mapping_args`: `purpose`, `qty`) und Material Request→Stock Entry (Filiale).
 
 Harte Regeln für den Verkauf (`Governance/config.yaml`): `escalate_new_customer` (Kunde ohne gebuchten Sales Order) und `block_below_cost` (Verkaufspreis unter `valuation_rate`). Die Preisabweichungs-Regel gilt nur noch für Einkaufsbelege. Eingehende Zahlungen (Payment Entry) sind wie ausgehende Risikoklasse `payment`.
 
@@ -127,6 +136,10 @@ Eigene Seite in ERPNext (`frontend/bestellportal.html/.css/.js`, Custom HTML Blo
 - **Sonderwünsche** (Kunde, Freitext): gelten nur für diese Bestellung. Der Agent setzt um, was mit seinen Werkzeugen geht (z. B. Teillieferungen, Liefertermin je Position) und meldet den Rest dem Mitarbeiter. Preise, Rabatte, Zahlungsbedingungen, Bankdaten und andere Aufträge werden nie aus dem Text übernommen (Playbook `order_to_cash`).
 - **Lieferung / Problem melden** (Lieferant): Teillieferung (lieferbare Menge je Artikel), Lieferverzug (neues Datum) oder sonstiges Problem. Geht an den Prozess der Bestellung; der Agent reduziert die Bestellung, bestellt den Rest woanders, setzt eine Wiedervorlage o. Ä. (Playbook `purchase_to_pay`). Tabelle `sql/010_portal_reports.sql`.
 - `.env`: `PORTAL_PROCESS_LEVEL` (Autonomiestufe neuer Portal-Prozesse, Standard wie `MAIL_NEW_PROCESS_LEVEL`).
+
+## Startseite
+
+Fläche oben auf `/app/home` in ERPNext (`frontend/startseite.html/.css/.js`, Custom HTML Block „Erik Startseite“): Erik sagt live, was ansteht, darunter geht es zu Lager, Bestellportal und Digital Twin. Fragt nur lesend `/processes`, `/processes/activity` und `/warehouse/...` ab.
 
 ## Lager-UI
 
@@ -209,6 +222,14 @@ Nachsampeln setzt die Reihenfolge fort. Fingerprint, Konfidenz, Gate und
 Schwellen bleiben gleich. Fehlt ein API-Schlüssel, zählen nur die Samples
 dieses Modells als ungültig.
 
+**Buchen ohne Modell** (`submit_from_draft: true`, `Governance/booking.py`): Bucht `erp_submit`
+einen Entwurf aus demselben Lauf, wird kein Modell gefragt. Es zählt die Konfidenz des
+Entwurfs (nach `erp_update` der niedrigere Wert): auf L2 ab 0,8 automatisch, darunter mit
+Freigabe. Hat ein Mensch den Entwurf freigegeben, gilt das auch fürs Buchen, außer bei
+Zahlungen. Alle Regeln werden beim Buchen weiter geprüft. Im Decision Log steht bei solchen
+Buchungen `n_samples` 0 und keine Konfidenz, der Wert des Entwurfs steht in `reason`; in der
+Kalibrierungskurve kommen sie nicht vor. Mit `false` wird wie früher gesampelt.
+
 Einrichtung für `ensemble`: `sql/005_decision_log_sampling.sql` ausführen,
 `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` in die `.env`, Modellnamen im
 Katalog prüfen. Das Decision Log speichert `sampling_mode` und pro Modell,
@@ -217,6 +238,91 @@ gestimmt haben (`sample_models`).
 
 Vergleich: `python -m Governance.report --mode single` bzw. `--mode ensemble`
 (ebenso `Governance.plot` und `Governance.label_tool`).
+
+Kalibrierungskurve als PNG in `reports/`: `python -m Governance.plot` (gesamt),
+`python -m Governance.plot --by risk` (eine Kurve pro Risikoklasse mit L2-Schwelle).
+
+## Wer schreibt im Chat?
+
+Die Chat-Seite schickt bei jeder Nachricht den angemeldeten ERPNext-Nutzer mit. Das Backend liest
+dazu Name und Rollen aus ERPNext (`services/user_service.py`): `admin` = Rolle „System Manager“,
+`employee` = alle anderen, z. B. „Mitarbeiter Alex“. Der Agent sieht das als `Written by: …` in
+Investigator, Planner, Replanner und Responder, im technischen Log steht es beim neuen Lauf.
+Antwortet eine andere Person auf eine Freigabe, gilt ab da diese Person.
+
+Bisher ist das nur eine Information, es hängen keine Rechte daran. Regeln dazu gehören später ins
+Governance Gate. Vorher muss das Backend prüfen können, ob die Angabe der Seite stimmt.
+
+## Testfälle
+
+Der Prozessname beginnt mit der Nummer des Testfalls, z. B. `T01 Filiale Werden`. Mehr ist
+nicht nötig: Die Nummer steht dann als `scenario_id` in jeder Entscheidung im Decision Log.
+Einkäufe, die der Agent dafür selbst startet, heißen `T01 Einkauf: …` und zählen mit
+(`Governance/scenario.py`). `P01`, `P02` … gehen genauso (Simulation).
+
+- Der Agent bekommt den Namen ohne die Nummer. Den Rest des Namens und die Beschreibung liest
+  er mit: also neutral benennen („T21 Einkauf“, nicht „T21 Menge fehlt“).
+- Bestellportal, E-Mail und proaktiver Agent vergeben den Namen selbst. Dann nach dem Lauf
+  zuordnen (zeigt die Prozesse und fragt nach):
+  `python -m Governance.scenario T05 --process "Portal-Bestellung: Lake"`
+- Auswerten: `python -m Governance.report --scenario T01`, alle Testfälle mit `--scenario T`
+  (ebenso `Governance.plot` und `Governance.label_tool`).
+- Im Dashboard: oben „Daten“ auf „Nur Testfälle“ stellen, dann zählen Kennzahlen, Kurve und
+  Correction Rate nur die Prozesse `T01`, `T02` …
+- Testprozesse nicht löschen: Ihre Entscheidungen würden aus dem Decision Log mit gelöscht.
+
+## Freigaben und Correction Rate
+
+| Antwort | Bedeutung | Was passiert | Korrektur? |
+|---|---|---|---|
+| **Approve** („ja“, „freigeben“) | Der Vorschlag stimmt | wird ausgeführt | nein |
+| Nummer einer anderen Option | Eine andere Variante stimmt | diese wird ausgeführt | ja |
+| **Change** („change: 50 Kg“, „ändern: …“, „ändere die Menge auf 50 Kg“) | Der Inhalt ist falsch | Der Agent bereitet den Schritt neu vor und legt ihn auf jeder Stufe noch einmal vor | ja |
+| **Reject** („nein“, „ablehnen“) | Der Schritt ist falsch oder unnötig | nichts wird ausgeführt, der Lauf endet | ja |
+| **Cancel** („abbrechen“) | Nur aufhören, kein Urteil | nichts wird ausgeführt, der Lauf endet | zählt nicht |
+
+- Gemischte Antworten („ja, aber 50 kg“, „50 kg statt 25“) geben nichts frei, der Agent fragt nach.
+- Beim reinen Buchen, Stornieren, Löschen und Mailversand gibt es kein Change: Da steht nur
+  ein fertiger Beleg. Stimmt etwas nicht: Reject und danach sagen, was anders sein soll.
+- Rechnung passt nicht zur Bestellung: Reject (oder Cancel) bucht nichts, der Agent wartet auf
+  eine korrigierte Rechnung. Das zählt nicht als Korrektur, der Fehler liegt beim Lieferanten.
+
+`python -m Governance.report --scenario T` zeigt unter KORREKTUREN:
+
+- **Correction Rate** = korrigierte / beurteilte Vorschläge. Auf L2 und L3 sieht der Mensch nur
+  die unsicheren Fälle und Regelverstöße. Eine höhere Rate heißt dort nicht, dass der Agent
+  schlechter ist.
+- **Korrekturbedarf** = (korrigierte + autonom falsche) / alle beurteilten Vorschläge. Damit
+  vergleicht ihr die Stufen. Braucht die Labels der autonomen Aktionen (nächster Abschnitt),
+  ein `*` heißt: Es fehlen noch welche.
+- Gezählt wird der erste Vorschlag pro Schritt. Nicht dabei: Rückfragen, reines Buchen und der
+  neue Vorschlag nach einer Änderung.
+- Hat der Agent einen Entwurf allein angelegt und du beurteilst ihn erst beim Buchen, zählt
+  deine Antwort für den Entwurf: als Freigabe oder Korrektur und als Label für die
+  Kalibrierungskurve. Nicht, wenn der Entwurf danach noch geändert wurde (dann ist unklar,
+  welcher Schritt falsch war), und nicht bei Cancel.
+- Daten von vor dieser Änderung (23.12.2026) nicht mitzählen: „Cancel“ galt dort als Ablehnung,
+  „ja, aber …“ als Freigabe.
+
+## Entscheidungen labeln
+
+Freigaben und Ablehnungen bekommen ihr Label automatisch. Was der Agent allein
+ausgeführt hat, labelt ihr von Hand (`Governance/label_tool.py`):
+
+```
+python -m Governance.label_tool --scenario T01 --level L3                  # einzeln: j / n / s / q
+python -m Governance.label_tool --process "Werden" --level L3              # nur diese Prozesse
+python -m Governance.label_tool --scenario T01 --level L3 --all-correct    # ganzer Lauf auf einmal
+```
+
+- Faustregel: Hättest du genau diesen Vorschlag freigegeben? Dann „j“.
+- Zu jeder Entscheidung stehen dabei: was seit der Anfrage gemeldet wurde (Chat, Lager, Rechnung),
+  ausgelöste Regeln und beim Buchen der Beleg aus ERPNext mit Link (nur mit VPN, sonst nur der Link).
+- Konfidenz, Begründung und die anderen Vorschläge erscheinen erst nach dem Label, damit sie es
+  nicht beeinflussen. Sonst wäre die Kalibrierungskurve verfälscht.
+- `--all-correct` nur für Läufe, deren Belege ihr in ERPNext geprüft habt und die komplett
+  stimmen. Es zeigt vorher die Liste und fragt einmal nach. Blockierte Aktionen, offene
+  Rückfragen und vorhandene Labels bleiben unverändert.
 
 ## Chat-Texte
 

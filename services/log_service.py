@@ -72,6 +72,9 @@ def _step_text(steps: dict[str, dict], step_id: Any) -> str:
     return f"{step_id} ({_short(description, 70)})" if description else str(step_id or "-")
 
 
+_ROLES = {"admin": "Admin", "employee": "Mitarbeiter"}      # services/user_service.py
+
+
 def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[str, dict]) -> tuple[str, str] | None:
     """(kind, text) for one history event, or None (not shown)."""
 
@@ -79,7 +82,8 @@ def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[
     sid = event.get("step_id")
 
     if name == "run_started":
-        return "run", (f"Neuer Lauf · Autonomie {event.get('autonomy_level') or '-'} · "
+        writer = f"von {event['writer']} ({_ROLES.get(event.get('writer_role'), '-')}) · " if event.get("writer") else ""
+        return "run", (f"Neuer Lauf · {writer}Autonomie {event.get('autonomy_level') or '-'} · "
                        f"Playbook {event.get('playbook_id') or 'keins'} · Auswahl: {event.get('playbook_selection') or '-'}")
 
     if name in ("investigation", "investigation_failed"):
@@ -139,6 +143,9 @@ def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[
             return "error", text
         return "prep", text
 
+    if name == "booking_prepared":
+        return "prep", f"{_step_text(steps, sid)}: bucht den Entwurf {event.get('document')}, kein Modell gefragt"
+
     if name == "governance_more_samples":
         return "gate", (f"{_step_text(steps, sid)}: Gate – Varianten uneinig "
                         f"(Konfidenz {_conf(event.get('conf_consistency'))} bei {event.get('n')} Samples), "
@@ -146,8 +153,10 @@ def format_event(event: dict[str, Any], steps: dict[str, dict], decisions: dict[
 
     if name == "governance_decision":
         row = decisions.get(str(event.get("log_id"))) or {}
-        text = (f"{_step_text(steps, sid)}: Gate [{event.get('risk')}] → {event.get('decision')} · "
-                f"Konfidenz {_conf(event.get('conf_consistency'))} ({event.get('n_samples')} Samples)")
+        # Booking a draft of this run: no samples, the reason names the confidence of the draft
+        confidence = ("Konfidenz vom Entwurf" if event.get("n_samples") == 0 else
+                      f"Konfidenz {_conf(event.get('conf_consistency'))} ({event.get('n_samples')} Samples)")
+        text = f"{_step_text(steps, sid)}: Gate [{event.get('risk')}] → {event.get('decision')} · {confidence}"
         if event.get("threshold") is not None:
             text += f" · Schwelle {_conf(event.get('threshold'))}"
         if event.get("rule_hits"):

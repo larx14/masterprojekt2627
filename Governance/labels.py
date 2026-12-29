@@ -18,14 +18,30 @@ Rules (correct = True / False / None = no label):
 - approve                                                -> True
 - select                                                 -> True if the winning cluster was chosen
 - edit                                                   -> True if the edited action equals the proposal
+- revise (change: "50 Kg")                               -> False (the new proposal is a new record)
 - reject                                                 -> False
+- cancel (just stop, no judgement)                       -> None
+- supplier invoice that does not match (invoice_mismatch) -> None (the human decides about the
+  invoice as billed, not about a proposal of the agent)
 - provide_info on an escalation (not needs_human)        -> False (proposal not taken over)
 - auto (no human)                                        -> no label here, see label_tool
+- auto, but judged when the draft was booked             -> the label of the booking
+  (Governance/booking.py: judged_draft; the record then has a human_action)
+
+The correction rate (Governance/report.py) uses was_corrected: did the
+human have to change or reject the proposal? None = no judgement.
 """
 
 from typing import Any, Iterable
 
 from Governance.fingerprint import INVALID, fingerprint
+
+
+# rule_hits entry of a proposal the gate shows again after a change by the
+# employee. It belongs to the first proposal of the step and is not counted
+# a second time in the correction rate.
+EMPLOYEE_CHANGE = "employee_change"
+INVOICE_MISMATCH = "invoice_mismatch"
 
 
 def winner_key(governance: dict[str, Any] | None) -> str | None:
@@ -72,6 +88,36 @@ def same_as_proposal(
     return False
 
 
+def is_judgement(
+    human_action: str | None,
+    no_answer: bool = False,
+    rule_hits: Iterable[str] | None = None,
+) -> bool:
+    """Does this reaction say whether the agent's proposal was right?"""
+
+    return (bool(human_action) and not no_answer and human_action != "cancel"
+            and INVOICE_MISMATCH not in (rule_hits or ()))
+
+
+def was_corrected(
+    decision: str | None,
+    human_action: str | None,
+    *,
+    same: bool = False,
+    no_answer: bool = False,
+    rule_hits: Iterable[str] | None = None,
+) -> bool | None:
+    """
+    decision_log.corrected: the human changed or rejected the proposal.
+    None = no judgement; also for a question of the agent (needs_human),
+    there is no proposal yet that could be corrected.
+    """
+
+    if decision == "needs_human" or not is_judgement(human_action, no_answer, rule_hits):
+        return None
+    return not same
+
+
 def label_review(
     decision: str | None,
     human_action: str | None,
@@ -79,10 +125,11 @@ def label_review(
     winning_key: str | None = None,
     same: bool = False,
     no_answer: bool = False,
+    rule_hits: Iterable[str] | None = None,
 ) -> bool | None:
     """Label of one escalated decision from the human reaction (see module doc)."""
 
-    if no_answer or not human_action:
+    if not is_judgement(human_action, no_answer, rule_hits):
         return None
 
     if winning_key == INVALID:
@@ -95,7 +142,7 @@ def label_review(
             return False
         return None
 
-    if human_action in ("reject", "provide_info"):
+    if human_action in ("revise", "reject", "provide_info"):
         return False
 
     if human_action in ("approve", "select", "edit"):
@@ -133,4 +180,5 @@ def label_from_log(
         human,
         winning_key=winner_key(record),
         same=same,
+        rule_hits=record.get("rule_hits"),
     )

@@ -1,0 +1,71 @@
+# Process playbook: Branch supply (Bäcker Peter, company Masterprojekt)
+#
+# Supplying our own shops (Filialen) with finished goods from the bakehouse:
+# from the need of the branch to the goods in the stock of the branch. No
+# supplier, no customer, no invoice - the goods only change the warehouse.
+# Same structure as purchase_to_pay.yaml (see Agent/playbooks.py).
+
+id: branch_supply
+name: Branch supply (finished goods for our shops)
+description: >
+  Supplying our own branches with finished goods from the bakehouse, from
+  the need of the branch to the goods in the stock of the branch.
+
+# Which playbook? See purchase_to_pay.yaml
+strong_triggers: [filial, 'für (die|unsere) filial', branch, umlager, stock transfer]
+
+triggers: [rüttenscheid, borbeck, 'steele\b', '(nach|für|in) werden\b']
+
+stages:
+  - id: request
+    document: Material Request
+    goal: Record the need of the branch.
+    how: Create it with material_request_type "Material Transfer" and per item item_code, qty, schedule_date, from_warehouse (the bakehouse) and warehouse (the branch), then submit it.
+    needs: branch, items, quantity
+  # Bake what is not in stock in the bakehouse (only if needed, see rules):
+  # the stages work_order, material_transfer and manufacture of production.yaml
+  - use: production
+  - id: transfer
+    document: Stock Entry
+    goal: Book the goods from the bakehouse to the branch.
+    how: Create it from the submitted Material Request with erp_map (Material Request -> Stock Entry, mapping_args {}), then erp_create the prepared Stock Entry, then erp_submit it.
+    waits_for:
+      event: branch_received
+      always: true
+      say:
+        de: Sag mir Bescheid, wenn die Ware in der Filiale angekommen ist (und wie viel, falls es weniger war).
+        en: Let me know when the goods have arrived in the branch (and how much, if it was less).
+      button:
+        de: Ware ist in der Filiale
+        en: Goods arrived in the branch
+      reply:
+        de: Die Ware ist in der Filiale angekommen
+        en: The goods have arrived in the branch
+
+rules:
+  - Plan all stages up to and including the transfer in one plan, in this order - erp_production_check of each item (item, qty; one read step per item, at the start), Material Request, production (only if needed), transfer. Plan fewer stages only if the employee explicitly asks for less.
+  - Production - erp_production_check says whether it is needed (needs_production) and how much (to_produce). Items that are in stock are not produced. If it is not known yet when you plan, make the production steps conditional on needs_production eq true of the check step.
+  - Do not plan any waiting and no purchase of raw materials. The agent pauses by itself - before the material transfer if raw materials are missing (it buys them in its own purchase process), until the production is finished and until the goods have arrived in the branch.
+  - One Material Request and one transfer per branch, with all its items.
+  - If less arrived than requested, book the reported quantity in the transfer; the rest stays open on the Material Request.
+  - After the transfer the process is complete.
+
+lookups:
+  - Branch: the warehouses of our shops are Rüttenscheid Branch - MP, Borbeck Branch - MP, Werden Branch - MP and Steele Branch - MP (others with erp_search Warehouse).
+  - Item: the item names in ERPNext are English (FG-001 Wheat Roll ... FG-012 Apple Cake). Search erp_search Item (is_sales_item 1) with the English word of what the employee says (Brötchen -> Roll, Brezel -> Pretzel, Brot -> Bread, Kuchen -> Cake, Berliner -> Berliner). If several fit, take the plain one (Wheat Roll for Brötchen) unless the employee names a kind.
+
+defaults:
+  company: Masterprojekt
+  from_warehouse: Finished Goods Bakehouse - MP   # finished goods of the bakehouse
+  wip_warehouse: Bakehouse WIP - MP               # production (Work Order)
+  fg_warehouse: Finished Goods Bakehouse - MP     # production result (Work Order)
+  dates: today
+
+choices:
+  schedule_date:
+    when: the employee names no date
+    rule: today
+
+ask_employee:
+  - the branch, if it is not named
+  - the item and the quantity, if they are not clear
