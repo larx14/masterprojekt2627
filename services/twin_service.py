@@ -8,6 +8,7 @@ to its target state, read only. Nothing here writes ERPNext or starts a run.
         "finance":    liquidity vs. minimum reserve, month budget
                       (policy/rules.yaml, same formulas as the hard rules),
         "deliveries": open purchase orders (goods on the way),
+        "delivery_trips": outgoing deliveries per day with weight and vehicle capacity,
         "sales":      open sales orders (to deliver),
         "production": open work orders,
         "agent":      kill switch, open goal processes,
@@ -227,8 +228,9 @@ def _deliveries(company: str) -> list[dict[str, Any]]:
     rows = _client().get_list("Purchase Order", [
         ["company", "=", company], ["docstatus", "=", 1],
         ["status", "in", ["To Receive and Bill", "To Receive"]]],
-        ["name", "supplier", "schedule_date", "grand_total", "per_received", "status"], 100)
+        ["name", "supplier", "transaction_date", "schedule_date", "grand_total", "per_received", "status"], 100)
     return sorted(({"name": r.get("name"), "supplier": r.get("supplier"),
+                    "transaction_date": r.get("transaction_date"),
                     "schedule_date": r.get("schedule_date"), "grand_total": _num(r.get("grand_total")),
                     "per_received": _num(r.get("per_received")) or 0} for r in rows),
                   key=lambda r: (r["schedule_date"] or "", r["name"] or ""))
@@ -244,6 +246,72 @@ def _sales(company: str) -> list[dict[str, Any]]:
                     "per_delivered": _num(r.get("per_delivered")) or 0,
                     "per_billed": _num(r.get("per_billed")) or 0, "status": r.get("status")} for r in rows),
                   key=lambda r: (r["delivery_date"] or "", r["name"] or ""))
+
+
+def _weights(source, codes: list[str]) -> dict[str, Decimal]:
+    """kg per stock unit; an item without a valid weight is left out (shown as missing)."""
+    try:
+        return source.item_weights(codes)
+    except Exception:
+        weights = {}
+        for code in codes:
+            try:
+                weights.update(source.item_weights([code]))
+            except Exception:
+                pass
+        return weights
+
+
+def _delivery_trips(company: str, rules: dict[str, Any]) -> dict[str, Any]:
+    """
+    Outgoing deliveries per day: one vehicle, one trip a day (policy/rules.yaml
+    logistics.outbound). Same weights as the capacity rule (Governance/
+    rule_context.py: remaining qty x Item.weight_per_unit per delivery date),
+    so the twin shows what the governance decides on.
+    """
+    from Governance.rule_context import sales_order_delivery_weights
+
+    outbound = (rules.get("logistics") or {}).get("outbound") or {}
+    capacity = _num(outbound.get("maximum_daily_delivery_weight_kg"))
+    source = _source()
+    orders = source.open_sales_orders(company)
+    codes = sorted({i.get("item_code") for o in orders for i in o.get("items") or [] if i.get("item_code")})
+    weights = _weights(source, codes)
+
+    days: dict[str, dict[str, Any]] = {}
+    for order in orders:
+        entry = {"name": order.get("name"), "customer": order.get("customer"),
+                 "grand_total": _num(order.get("grand_total"))}
+        try:
+            per_day = sales_order_delivery_weights(order, weights)
+        except Exception as exc:                       # e.g. an item without weight
+            day = str(order.get("delivery_date") or "")
+            trip = days.setdefault(day, {"date": day or None, "orders": [], "weight_kg": 0.0, "missing": []})
+            trip["orders"].append({**entry, "weight_kg": None})
+            trip["missing"].append(f"{order.get('name')}: {exc}")
+            continue
+        for day, kg in per_day.items():
+            trip = days.setdefault(day, {"date": day, "orders": [], "weight_kg": 0.0, "missing": []})
+            trip["orders"].append({**entry, "weight_kg": _num(kg)})
+            trip["weight_kg"] += float(kg)
+
+    trips = []
+    for day in sorted(days):
+        trip = days[day]
+        weight = round(trip["weight_kg"], 2)
+        if trip["missing"]:
+            status = "unknown"
+        elif capacity and weight > capacity:
+            status = "bad"
+        elif capacity and weight >= 0.8 * capacity:
+            status = "warn"
+        else:
+            status = "ok"
+        trips.append({**trip, "weight_kg": weight, "capacity_kg": capacity,
+                      "free_kg": round(capacity - weight, 2) if capacity is not None else None,
+                      "utilisation": round(weight / capacity, 3) if capacity else None, "status": status})
+    return {"capacity_kg": capacity, "vehicles": outbound.get("vehicles"),
+            "trips_per_vehicle_per_day": outbound.get("trips_per_vehicle_per_day"), "trips": trips}
 
 
 def _production(company: str) -> list[dict[str, Any]]:
@@ -331,6 +399,7 @@ def snapshot() -> dict[str, Any]:
         "finance": (lambda: _finance(company, rules), None),
         "deliveries": (lambda: _deliveries(company), []),
         "sales": (lambda: _sales(company), []),
+        "delivery_trips": (lambda: _delivery_trips(company, rules), None),
         "production": (lambda: _production(company), []),
         "customers": (_customers, None),
         "agent": (_agent, None),

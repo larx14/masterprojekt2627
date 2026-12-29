@@ -15,6 +15,8 @@ RULES = {
     "finance": {"currency": "EUR", "monthly_procurement_budget": 15000, "budget_warning_ratio": 0.8,
                 "minimum_liquidity_ratio": 0.2, "revenue_reference_months": 3,
                 "purchase_order_approval_threshold": 5000},
+    "logistics": {"outbound": {"vehicles": 1, "trips_per_vehicle_per_day": 1,
+                               "maximum_daily_delivery_weight_kg": 800}},
 }
 
 FORECASTS = {
@@ -53,6 +55,26 @@ class FakeSource:
 
     def monthly_procurement_commitments(self, company, month_start, month_end, exclude_order=None):
         return Decimal("12500")                      # >= 80 % of 15 000 -> warn
+
+    # Kundenaufträge mit Positionen für die Lieferfahrten
+    orders = [
+        {"name": "SO-1", "customer": "Bistro", "delivery_date": "2027-01-07", "grand_total": 21,
+         "items": [{"item_code": "FG-001", "qty": 100, "delivered_qty": 0, "conversion_factor": 1}]},
+        {"name": "SO-2", "customer": "Hotel", "delivery_date": "2027-01-07", "grand_total": 90,
+         "items": [{"item_code": "FG-003", "qty": 600, "delivered_qty": 100, "conversion_factor": 1}]},
+        {"name": "SO-3", "customer": "Kita", "delivery_date": "2027-01-08", "grand_total": 10,
+         "items": [{"item_code": "FG-009", "qty": 5, "delivered_qty": 0, "conversion_factor": 1}]},
+    ]
+    weights = {"FG-001": Decimal("0.5"), "FG-003": Decimal("1.4")}   # FG-009 ohne Gewicht
+
+    def open_sales_orders(self, company):
+        return self.orders
+
+    def item_weights(self, item_codes):
+        missing = [c for c in item_codes if c not in self.weights]
+        if missing:
+            raise LookupError(f"Missing item weights: {missing}.")
+        return {c: self.weights[c] for c in item_codes}
 
 
 class FakeClient:
@@ -153,3 +175,26 @@ def test_a_broken_section_does_not_break_the_page(twin, monkeypatch):
 def test_route_is_registered():
     from api.twin_routes import router
     assert "/twin" in {r.path for r in router.routes}
+
+
+def test_delivery_trips_sum_the_weight_per_day_like_the_capacity_rule(twin):
+    trips = twin_service.snapshot()["delivery_trips"]
+    assert trips["capacity_kg"] == 800 and trips["vehicles"] == 1
+
+    day1, day2 = trips["trips"]
+    # 100 x 0,5 kg + (600 - 100) x 1,4 kg = 50 + 700 = 750 kg -> über 80 %
+    assert day1["date"] == "2027-01-07" and day1["weight_kg"] == 750
+    assert day1["free_kg"] == 50 and day1["status"] == "warn"
+    assert [o["name"] for o in day1["orders"]] == ["SO-1", "SO-2"]
+    assert [o["weight_kg"] for o in day1["orders"]] == [50, 700]
+    # Artikel ohne Gewicht: Tag "unknown", der Auftrag steht ohne kg drin
+    assert day2["status"] == "unknown" and day2["orders"][0]["weight_kg"] is None
+    assert "FG-009" in day2["missing"][0]
+
+
+def test_an_overbooked_day_is_red(twin, monkeypatch):
+    monkeypatch.setattr(FakeSource, "orders", [
+        {"name": "SO-9", "customer": "Hotel", "delivery_date": "2027-01-07", "grand_total": 1,
+         "items": [{"item_code": "FG-003", "qty": 700, "delivered_qty": 0, "conversion_factor": 1}]}])
+    trip = twin_service.snapshot()["delivery_trips"]["trips"][0]
+    assert trip["weight_kg"] == 980 and trip["free_kg"] == -180 and trip["status"] == "bad"
