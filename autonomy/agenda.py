@@ -128,11 +128,12 @@ class PostgresBackend:
 
     def claim(self, followup_id, from_status, to_status, result=None) -> bool:
         """Changes the status only if it is still from_status (atomic)."""
-        done = "now()" if to_status in ("done", "cancelled") else "done_at"
+        # done_at in business time, like due_at (simulated clock)
+        finished = now() if to_status in ("done", "cancelled") else None
         return bool(self._db().execute(
-            f"UPDATE public.agenda SET status = %s, result = COALESCE(%s, result), done_at = {done} "
-            "WHERE id = %s AND status = %s RETURNING id",
-            (to_status, result, int(followup_id), from_status)))
+            "UPDATE public.agenda SET status = %s, result = COALESCE(%s, result), "
+            "done_at = COALESCE(%s, done_at) WHERE id = %s AND status = %s RETURNING id",
+            (to_status, result, finished, int(followup_id), from_status)))
 
     def get(self, followup_id) -> dict[str, Any] | None:
         if not str(followup_id).isdigit():
@@ -372,4 +373,4 @@ def run_due(
 
         results[row["id"]] = outcome
 
-    return results
+    return results

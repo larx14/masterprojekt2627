@@ -95,14 +95,14 @@ def sync_wait_deadline(
             UPDATE public.agenda
 
             SET status = 'cancelled',
-                done_at = NOW(),
+                done_at = %s,
                 result = 'Waiting point ended.'
 
             WHERE process_id = %s
               AND wait_key IS NOT NULL
               AND status = 'pending'
             """,
-            (process_id,),
+            (clock.now(), process_id),
         )
 
         return
@@ -130,7 +130,7 @@ def sync_wait_deadline(
             UPDATE public.agenda
 
             SET status = 'cancelled',
-                done_at = NOW(),
+                done_at = %s,
                 result = 'Waiting point changed.'
 
             WHERE process_id = %s
@@ -153,6 +153,7 @@ def sync_wait_deadline(
         DO NOTHING
         """,
         (
+            clock.now(),
             process_id,
             wait_key,
             process_id,

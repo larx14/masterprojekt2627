@@ -413,9 +413,16 @@
     return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.`;
   }
 
+  // "Jetzt" in Geschäftszeit: die simulierte Uhr, wenn sie läuft (CLOCK), sonst die echte.
+  // Die Zeitstempel vom Backend sind schon Geschäftszeit (business_at, sql/016).
+  function businessNow() {
+    const ms = clockNowMs();
+    return ms === null ? Date.now() : ms;
+  }
+
   function dayLabel(d) {
-    const today = new Date();
-    const yesterday = new Date();
+    const today = new Date(businessNow());
+    const yesterday = new Date(businessNow());
     yesterday.setDate(today.getDate() - 1);
     if (d.toDateString() === today.toDateString()) return "Heute";
     if (d.toDateString() === yesterday.toDateString()) return "Gestern";
@@ -3031,7 +3038,7 @@
   function relTime(value) {
     const d = parseDate(value);
     if (!d) return "–";
-    const sec = Math.round((Date.now() - d.getTime()) / 1000);
+    const sec = Math.round((businessNow() - d.getTime()) / 1000);
     if (sec < 60) return "gerade eben";
     if (sec < 3600) return `vor ${Math.round(sec / 60)} Min.`;
     if (sec < 86400) return `vor ${Math.round(sec / 3600)} Std.`;
@@ -4538,4 +4545,4 @@
   startClock();
   loadProcesses();
 
-})();
+})();

@@ -29,6 +29,7 @@ from api.twin_routes import router as twin_router
 from api.clock_routes import router as clock_router
 from Mail import poller
 from autonomy import scheduler
+from config import business_time
 
 
 # Umgebungsvariablen laden
@@ -36,6 +37,8 @@ load_dotenv(override=True)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Geschäftszeit der Datenbank an SIM_CLOCK anpassen (sql/016)
+    business_time.sync_database_clock()
     # Postfach für Rechnungen abfragen (Mail/), aus ohne Zugangsdaten in .env
     poller.start()
     # Wiedervorlagen (autonomy/), aus mit SCHEDULER=off in .env

@@ -1,5 +1,7 @@
 import uuid
 
+from config import clock
+from config.business_time import column
 from config.db_connection import db
 from dataclasses import dataclass
 
@@ -129,10 +131,10 @@ class ProcessService:
 
         return db.execute(
             """
-            SELECT id, name, description, status, created_at, autonomy_level, origin
+            SELECT id, name, description, status, {created}, autonomy_level, origin
             FROM public.process_list
             ORDER BY created_at DESC
-            """
+            """.format(created=column("process_list"))
         )
 
     @staticmethod
@@ -147,10 +149,10 @@ class ProcessService:
 
         result = db.execute(
             """
-            SELECT id, name, description, status, created_at, autonomy_level, origin
+            SELECT id, name, description, status, {created}, autonomy_level, origin
             FROM public.process_list
             WHERE id = %s
-            """,
+            """.format(created=column("process_list")),
             (process_id,)
         )
 
@@ -309,11 +311,11 @@ class ProcessService:
         db.execute(
             """
             UPDATE public.process_list
-            SET goal_resolved_at = NOW()
+            SET goal_resolved_at = %s
             WHERE starts_with(goal_key, %s)
             AND goal_resolved_at IS NULL
             """,
-            (prefix,),
+            (clock.now(), prefix),
         )
 
     @staticmethod
@@ -353,7 +355,7 @@ class ProcessService:
             """
             UPDATE public.process_list AS process
 
-            SET goal_resolved_at = NOW()
+            SET goal_resolved_at = %s
 
             WHERE process.id = %s
             AND process.origin = 'goal'
@@ -392,7 +394,7 @@ class ProcessService:
 
             RETURNING process.id
             """,
-            (process_id,),
+            (clock.now(), process_id),
         )
 
         return bool(rows)

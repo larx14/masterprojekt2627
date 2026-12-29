@@ -129,6 +129,13 @@ def _real_clock(monkeypatch):
     """Tests never read the simulated clock from the database (SIM_CLOCK in .env)."""
     monkeypatch.setenv("SIM_CLOCK", "off")
 
+
+@pytest.fixture(autouse=True)
+def _no_business_time_column(monkeypatch):
+    """Tests never ask the database for business_at (sql/016): SELECTs keep created_at."""
+    from config import business_time
+    monkeypatch.setattr(business_time, "has_column", lambda table: False)
+
 import pytest
 
 
@@ -181,4 +188,4 @@ def legacy_workflow_config(monkeypatch, request):
             request.module,
             "get_config",
             get_test_config,
-        )
+        )

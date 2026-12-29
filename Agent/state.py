@@ -10,6 +10,20 @@ that describe the whole process stay: facts, documents, history.
 import operator
 from typing import Annotated, Any, Literal, NotRequired
 
+from config.business_time import stamp
+
+
+def add_history(left: list | None, right: list | None) -> list:
+    """Appends history events and stamps new ones with the business time."""
+    stamped = None
+    added = []
+    for event in right or []:
+        if isinstance(event, dict) and "business_at" not in event:
+            stamped = stamped or stamp()
+            event = {**event, "business_at": stamped}
+        added.append(event)
+    return operator.add(list(left or []), added)
+
 from Governance.state_fields import GovernanceFields
 
 
@@ -67,6 +81,8 @@ class PlanningState(GovernanceFields, total=False):
     final_result: dict[str, Any]         # outcome and summary of the Finalizer
     response: str                        # chat answer of the Responder
 
-    # Decision history of the whole chat (appended, never reset)
-    history: Annotated[list[dict[str, Any]], operator.add]
+    # Decision history of the whole chat (appended, never reset). Each new
+    # event gets the business time (simulated clock) next to its real
+    # "timestamp": the log shows the business time (config/business_time.py).
+    history: Annotated[list[dict[str, Any]], add_history]
 

@@ -11,8 +11,21 @@ const news = root_element.querySelector("[data-news]");
 const lager = root_element.querySelector("[data-lager]");
 const LAGER_TEXT = lager.textContent;
 
+// Stunde der Geschäftszeit (simulierte Uhr, GET /clock), bis sie da ist die echte
+let businessHour = null;
+
+async function loadClock() {
+  try {
+    const clock = await get("/clock");
+    const hour = parseInt(String(clock.local || "").slice(11, 13), 10);
+    businessHour = Number.isNaN(hour) ? null : hour;
+  } catch (error) {
+    businessHour = null;                         // ohne Uhr: echte Zeit
+  }
+}
+
 function greet() {
-  const hour = new Date().getHours();
+  const hour = businessHour === null ? new Date().getHours() : businessHour;
   const word = hour < 5 ? "Hallo" : hour < 11 ? "Guten Morgen" : hour < 18 ? "Hallo" : "Guten Abend";
   const full = (window.frappe && frappe.session && frappe.session.user_fullname) || "";
   const first = full.trim().split(/\s+/)[0];
@@ -75,9 +88,10 @@ async function refresh() {
 }
 
 greet();
+loadClock().then(greet);
 setTimeout(refresh, 0);
 const timer = setInterval(() => {
   if (!box.isConnected) return clearInterval(timer);   // Seite verlassen
-  greet();
+  loadClock().then(greet);
   refresh();
 }, POLL_MS);

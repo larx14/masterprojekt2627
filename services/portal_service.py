@@ -41,6 +41,7 @@ from Mail.invoice_parser import InvoiceFormatError, parse_invoice_pdf
 from services import process_documents, process_trigger
 from services.trigger_context import TriggerContext, build_trigger_context
 from services.cache import clear_all, pmap, ttl_cache
+from config.business_time import select_list
 
 
 PRICE_LIST = "B2B Prices"
@@ -93,7 +94,8 @@ class PostgresBackend:
 
     def get(self, order_id) -> dict[str, Any] | None:
         rows = self._db().execute(
-            f"SELECT {', '.join(COLUMNS)} FROM public.portal_orders WHERE id = %s", (int(order_id),))
+            f"SELECT {select_list(COLUMNS, 'portal_orders')} FROM public.portal_orders WHERE id = %s",
+            (int(order_id),))
         return _row(rows[0]) if rows else None
 
     def update(self, order_id, **fields) -> None:
@@ -109,13 +111,13 @@ class PostgresBackend:
 
     def of_customer(self, customer) -> list[dict[str, Any]]:
         rows = self._db().execute(
-            f"SELECT {', '.join(COLUMNS)} FROM public.portal_orders WHERE customer = %s "
+            f"SELECT {select_list(COLUMNS, 'portal_orders')} FROM public.portal_orders WHERE customer = %s "
             "ORDER BY created_at DESC LIMIT 50", (customer,))
         return [_row(r) for r in rows or []]
 
     def with_pending(self) -> list[dict[str, Any]]:
         rows = self._db().execute(
-            f"SELECT {', '.join(COLUMNS)} FROM public.portal_orders "
+            f"SELECT {select_list(COLUMNS, 'portal_orders')} FROM public.portal_orders "
             "WHERE pending IS NOT NULL AND jsonb_array_length(pending) > 0 ORDER BY id")
         return [_row(r) for r in rows or []]
 
@@ -684,13 +686,13 @@ class ReportPostgresBackend:
         if not purchase_orders:
             return []
         rows = self._db().execute(
-            f"SELECT {', '.join(REPORT_COLUMNS)} FROM public.portal_reports "
+            f"SELECT {select_list(REPORT_COLUMNS, 'portal_reports')} FROM public.portal_reports "
             "WHERE purchase_order = ANY(%s) ORDER BY created_at DESC LIMIT 200", (list(purchase_orders),))
         return [_report_row(r) for r in rows or []]
 
     def pending(self) -> list[dict[str, Any]]:
         rows = self._db().execute(
-            f"SELECT {', '.join(REPORT_COLUMNS)} FROM public.portal_reports "
+            f"SELECT {select_list(REPORT_COLUMNS, 'portal_reports')} FROM public.portal_reports "
             "WHERE status = 'pending' ORDER BY id")
         return [_report_row(r) for r in rows or []]
 

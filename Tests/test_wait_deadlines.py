@@ -96,11 +96,13 @@ def test_create_deadline(monkeypatch):
 
     params = database.execute.call_args.args[1]
 
-    assert params[3] == (
+    assert params[0] == NOW          # done_at of the replaced deadline: business time
+
+    assert params[4] == (
         NOW + timedelta(hours=24)
     )
 
-    assert params[5] == "checkpoint-001"
+    assert params[6] == "checkpoint-001"
 
 
 def test_invoice_deadline(monkeypatch):
@@ -123,7 +125,9 @@ def test_invoice_deadline(monkeypatch):
 
     params = database.execute.call_args.args[1]
 
-    assert params[3] == (
+    assert params[0] == NOW          # done_at of the replaced deadline: business time
+
+    assert params[4] == (
         NOW + timedelta(hours=48)
     )
 
@@ -219,4 +223,4 @@ def test_disabled_deadline_not_delivered(
     ) == "busy"
 
     deliver.assert_not_called()
-    
+    

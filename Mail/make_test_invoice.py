@@ -15,6 +15,8 @@ import random
 from datetime import date
 from pathlib import Path
 
+from config import clock
+
 
 OUT_DIR = Path(__file__).resolve().parent / "test_invoices"
 
@@ -82,10 +84,10 @@ def main() -> None:
         "rate": round(float(i["rate"]) * args.price_factor, 2),
     } for i in order.get("items") or []]
 
-    bill_no = args.bill_no or f"RE-{date.today():%Y}-{random.randint(1000, 9999)}"
+    bill_no = args.bill_no or f"RE-{clock.today():%Y}-{random.randint(1000, 9999)}"
     OUT_DIR.mkdir(exist_ok=True)
     path = OUT_DIR / f"Rechnung_{bill_no}.pdf"
-    build_pdf(path, order["supplier"], bill_no, date.today(), args.purchase_order, items)
+    build_pdf(path, order["supplier"], bill_no, clock.today(), args.purchase_order, items)
     print(f"Test invoice: {path}")
 
 

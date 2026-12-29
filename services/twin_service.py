@@ -25,6 +25,7 @@ from decimal import Decimal
 from typing import Any, Callable
 
 from config import clock
+from config.business_time import column
 from services.cache import pmap, ttl_cache
 
 COMPANY_ENV = "AUTONOMY_COMPANY"
@@ -275,7 +276,7 @@ def _agent() -> dict[str, Any]:
     goals = [{"process_id": str(r[0]), "name": r[1], "goal_key": r[2], "created_at": _iso(r[3]),
               "autonomy_level": r[4]}
              for r in _db().execute(
-                 "SELECT id, name, goal_key, created_at, autonomy_level FROM public.process_list "
+                 f"SELECT id, name, goal_key, {column('process_list')}, autonomy_level FROM public.process_list "
                  "WHERE origin = 'goal' AND goal_resolved_at IS NULL ORDER BY created_at DESC LIMIT 20") or []]
     return {"stopped": stopped, "stop_reason": reason, "open_goals": goals,
             "goal_autonomy_level": os.getenv("GOAL_AUTONOMY_LEVEL", "L1")}
@@ -288,12 +289,12 @@ def _events() -> list[dict[str, Any]]:
     events = [{"at": _iso(r[3]), "kind": "process", "process_id": str(r[0]),
                "started_by": started_by(r[2]), "origin": r[2] or "unknown", "text": r[1]}
               for r in db.execute(
-                  "SELECT id, name, origin, created_at FROM public.process_list "
+                  f"SELECT id, name, origin, {column('process_list')} FROM public.process_list "
                   "ORDER BY created_at DESC LIMIT 15") or []]
     from services.dashboard_service import _action_summary
     import json
     for created, pid, tool, decision, description, action in db.execute(
-            "SELECT created_at, process_id, tool, decision, step_description, chosen_action "
+            f"SELECT {column('decision_log')}, process_id, tool, decision, step_description, chosen_action "
             "FROM public.decision_log WHERE risk IS DISTINCT FROM 'read' "
             "ORDER BY created_at DESC LIMIT 15") or []:
         if isinstance(action, str):

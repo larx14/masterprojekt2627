@@ -24,6 +24,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from config import clock
+from config.business_time import select_list
 from config.db_connection import db
 
 
@@ -34,13 +36,17 @@ DECISION_COLUMNS = (
 )
 
 
-def _time(timestamp: Any) -> str:
-    """ISO timestamp (UTC) -> local time of the server, "18:06:12"."""
-    try:
-        value = timestamp if isinstance(timestamp, datetime) else datetime.fromisoformat(str(timestamp))
-        return value.astimezone().strftime("%H:%M:%S")
-    except (TypeError, ValueError):
-        return ""
+def _moment(event: dict[str, Any]) -> datetime | None:
+    """Business time of an event (simulated clock), else its real timestamp."""
+    for key in ("business_at", "timestamp"):
+        value = event.get(key)
+        if not value:
+            continue
+        try:
+            return clock.local(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def _short(value: Any, limit: int = 160) -> str:
@@ -55,7 +61,7 @@ def _conf(value: Any) -> str:
 
 def load_decisions(process_id: str) -> list[dict[str, Any]]:
     rows = db.execute(
-        f"SELECT {', '.join(DECISION_COLUMNS)} FROM public.decision_log "
+        f"SELECT {select_list(DECISION_COLUMNS, 'decision_log')} FROM public.decision_log "
         "WHERE process_id = %s ORDER BY created_at",
         (process_id,),
     ) or []
@@ -239,7 +245,7 @@ class LogService:
         current_plan = {s.get("id"): s for s in (snapshot.values or {}).get("plan") or []}
         runs_total = sum(1 for e in history if e.get("event") == "run_started")
 
-        lines, steps, run = [], {}, 0
+        lines, steps, run, last_day = [], {}, 0, None
         for event in history:
             if event.get("event") == "run_started":
                 run += 1
@@ -250,8 +256,15 @@ class LogService:
             formatted = format_event(event, steps, decisions)
             if formatted:
                 kind, text = formatted
-                lines.append({"time": _time(event.get("timestamp")), "kind": kind,
-                              "run": run, "text": text})
+                # business time; the date only where the day changes
+                moment = _moment(event)
+                shown = ""
+                if moment:
+                    shown = moment.strftime("%H:%M:%S")
+                    if moment.date() != last_day:
+                        shown = moment.strftime("%d.%m. ") + shown
+                        last_day = moment.date()
+                lines.append({"time": shown, "kind": kind, "run": run, "text": text})
 
         waiting = bool(snapshot.next)
         if waiting:

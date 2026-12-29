@@ -18,6 +18,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from config import clock
+from config.business_time import column, select_list
 from config.db_connection import db
 from Governance.scenario import split_name
 
@@ -453,14 +455,16 @@ class DashboardService:
 
     @staticmethod
     def overview(days: int = 30, level: str | None = None, tests: bool = False) -> dict[str, Any]:
-        since = datetime.now(timezone.utc) - timedelta(days=max(1, days))
+        # period in business time (simulated clock); mails arrive in real time
+        since = clock.now() - timedelta(days=max(1, days))
+        real_since = clock.real_now() - timedelta(days=max(1, days))
 
         processes = [{
             "id": str(r[0]), "name": r[1], "description": r[2],
             "status": (r[3] or "INACTIVE").upper(), "created_at": _iso(r[4]),
             "autonomy_level": r[5] or "L1", **_origin(r),
         } for r in _rows(
-            "SELECT id, name, description, status, created_at, autonomy_level, origin "
+            f"SELECT id, name, description, status, {column('process_list')}, autonomy_level, origin "
             "FROM public.process_list ORDER BY created_at DESC")]
         if level:
             processes = [p for p in processes if p["autonomy_level"] == level]
@@ -469,27 +473,27 @@ class DashboardService:
         ids = {p["id"] for p in processes}
 
         decisions = [d for d in (_decision(r) for r in _rows(
-            f"SELECT {', '.join(DECISION_FIELDS)} FROM public.decision_log "
-            f"WHERE created_at >= %s {'AND scenario_id LIKE %s ' if tests else ''}"
+            f"SELECT {select_list(DECISION_FIELDS, 'decision_log')} FROM public.decision_log "
+            f"WHERE {column('decision_log')} >= %s {'AND scenario_id LIKE %s ' if tests else ''}"
             "ORDER BY created_at DESC LIMIT 5000", (since, "T%") if tests else (since,)))
             if not level or d.get("autonomy_level") == level]
 
         documents = defaultdict(list)
         for process_id, doctype, docname, created in _rows(
-                "SELECT process_id, doctype, docname, created_at FROM public.process_documents "
-                "ORDER BY created_at", table="public.process_documents"):
+                f"SELECT process_id, doctype, docname, {column('process_documents')} "
+                "FROM public.process_documents ORDER BY created_at", table="public.process_documents"):
             documents[str(process_id)].append({"doctype": doctype, "docname": docname,
                                                "created_at": _iso(created)})
 
         last_message = {str(pid): {"at": _iso(at), "role": role, "content": (content or "")[:160]}
                         for pid, at, role, content in _rows(
-                            "SELECT DISTINCT ON (process_id) process_id, created_at, role, content "
+                            f"SELECT DISTINCT ON (process_id) process_id, {column('chat_messages')}, role, content "
                             "FROM public.chat_messages ORDER BY process_id, created_at DESC, id DESC")}
 
         invoices = Counter(r[0] for r in _rows(
             "SELECT status FROM public.inbound_invoices WHERE received_at >= %s"
             + (" AND process_id::text = ANY(%s)" if tests else ""),
-            (since, list(ids)) if tests else (since,),
+            (real_since, list(ids)) if tests else (real_since,),
             table="public.inbound_invoices"))
 
         # per process
@@ -561,8 +565,8 @@ class DashboardService:
     def process_detail(process_id: str) -> dict[str, Any] | None:
         from services.log_service import LogService
 
-        rows = _rows("SELECT id, name, description, status, created_at, autonomy_level, origin "
-                     "FROM public.process_list WHERE id = %s", (process_id,))
+        rows = _rows(f"SELECT id, name, description, status, {column('process_list')}, autonomy_level, "
+                     "origin FROM public.process_list WHERE id = %s", (process_id,))
         if not rows:
             return None
         r = rows[0]
@@ -571,13 +575,13 @@ class DashboardService:
                    "autonomy_level": r[5] or "L1", **_origin(r), "state": _state(process_id)}
 
         decisions = [_decision(r, with_variants=True) for r in _rows(
-            f"SELECT {', '.join(DECISION_FIELDS)} FROM public.decision_log "
+            f"SELECT {select_list(DECISION_FIELDS, 'decision_log')} FROM public.decision_log "
             "WHERE process_id = %s ORDER BY created_at", (process_id,))]
         for d in decisions:
             d["summary"] = _action_summary(d.get("chosen_action"))
 
         documents = [{"doctype": dt, "docname": dn, "created_at": _iso(at)} for dt, dn, at in _rows(
-            "SELECT doctype, docname, created_at FROM public.process_documents "
+            f"SELECT doctype, docname, {column('process_documents')} FROM public.process_documents "
             "WHERE process_id = %s ORDER BY created_at", (process_id,), table="public.process_documents")]
 
         invoices = [{"received_at": _iso(at), "sender": s, "status": st, "invoice": _json(inv), "error": err}

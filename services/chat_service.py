@@ -1,6 +1,7 @@
 
 import json
 
+from config.business_time import column
 from config.db_connection import db
 from services.agent_service import AgentService
 from services.activity_service import ActivityService
@@ -25,11 +26,11 @@ class ChatService:
     def get_messages(process_id):
         return db.execute(
             """
-            SELECT id, role, content, created_at
+            SELECT id, role, content, {created}
             FROM public.chat_messages
             WHERE process_id = %s
             ORDER BY created_at ASC
-            """,
+            """.format(created=column("chat_messages")),
             (process_id,)
         )
 
