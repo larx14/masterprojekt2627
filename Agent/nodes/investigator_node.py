@@ -148,16 +148,27 @@ def _run_tool(spec: dict[str, Any], args: dict[str, Any], registry: Mapping[str,
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
 
+def _fallback_situation(
+    observations: list[dict[str, Any]],
+    reason: str,
+) -> dict[str, Any]:
+    """Preserve available findings when investigation is incomplete."""
 
-def _fallback_situation(observations: list[dict[str, Any]], reason: str) -> dict[str, Any]:
     return Situation(
-        summary=reason,
-        findings=[f"{o['tool']}({_short(o['args'])}): {o['result'][:300]}" for o in observations if o["ok"]],
-        open_questions=[],
+        summary=f"Incomplete investigation: {reason}",
+        findings=[
+            f"{o['tool']}({_short(o['args'])}): {o['result']}"
+            for o in observations
+            if o["ok"]
+        ],
+        open_questions=[
+            "The investigation did not produce a structured situation. "
+            "Verify the available findings and identify missing "
+            "decision-relevant information before taking action."
+        ],
         is_exception=False,
         options=[],
     ).model_dump()
-
 
 def investigator(state: PlanningState, *, registry: Mapping[str, Any]) -> dict[str, Any]:
     """Collect the facts for the Planner (read-only tool loop)."""
@@ -189,8 +200,14 @@ def investigator(state: PlanningState, *, registry: Mapping[str, Any]) -> dict[s
                 f"{i + 1}. {o['tool']} {_short(o['args'])} -> {'OK' if o['ok'] else 'ERROR'}: {o['result']}"
                 for i, o in enumerate(observations)
             ) or "(nothing yet)",
-            last_step=("This is your LAST step: action must be finish now."
-                       if last else f"You have at most {max_steps - step} more tool calls."),
+            last_step=( "This is your LAST step. Set action to 'finish' and provide "
+                "a complete structured situation based on the observations. "
+                "Preserve all decision-relevant verified facts, including "
+                "numeric values and their sources. Explicitly identify "
+                "unresolved questions. Do not request another tool call."
+                if last
+                else f"You have at most {max_steps - step} more tool calls."
+            ),
             schema=parser.get_format_instructions(),
         )
 

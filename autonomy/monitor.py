@@ -38,6 +38,9 @@ class StockFinding:
 
     reason: str
 
+    lead_time_days: int | None = None
+    forecast_week_start: str | None = None
+
 
 @dataclass(frozen=True)
 class MonitorResult:
@@ -158,6 +161,12 @@ def evaluate_stock(
         safety_stock=safety_stock,
         reorder_point=reorder_point,
         reason=reason,
+        lead_time_days=forecast.get("lead_time_days"),
+        forecast_week_start=(
+            str(forecast["week_start"])
+            if forecast.get("week_start") is not None
+            else None
+        ),
     )
 
 def validate_forecast(

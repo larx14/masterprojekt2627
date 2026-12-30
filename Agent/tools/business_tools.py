@@ -25,6 +25,7 @@ from Agent.tools import erpnext_client as client
 from Agent.tools.erpnext_client import ERPNextError
 from dataclasses import asdict
 from decimal import Decimal
+from policy.loader import load_rules
 
 from autonomy import monitor
 
@@ -81,8 +82,17 @@ def get_business_tool_specs() -> list[dict]:
                 "the valid weekly forecast. "
                 "Returns whether intervention is required and "
                 "the current stock finding, if any. "
-                "Use this before acting on an inventory goal "
-                "deviation."
+                "For an inventory deviation, the finding includes "
+                "actual stock, outstanding order quantities, "
+                "inventory position, forecast daily consumption, "
+                "safety stock, reorder point, forecast lead time, "
+                "forecast week start and maximum stock coverage "
+                "from the business policy, when available. "
+                "Use this information to evaluate replenishment "
+                "requirements before preparing purchasing actions. "
+                "The forecast lead time does not represent "
+                "a confirmed delivery date from a specific supplier. "
+                "Do not invent missing values."
             ),
             "risk": "read",
             "parameters": {
@@ -136,6 +146,12 @@ def inventory_goal(
         )
 
     findings = []
+    rules = load_rules()
+
+    coverage_limits = (
+        (rules.get("supply") or {})
+        .get("max_stock_coverage_days") or {}
+    )
 
     for finding in result.findings:
 
@@ -147,6 +163,10 @@ def inventory_goal(
             )
             for key, value in asdict(finding).items()
         }
+        data["max_stock_coverage_days"] = (
+            coverage_limits.get(finding.item_code)
+        )
+
 
         findings.append(data)
 

@@ -25,9 +25,16 @@ def test_live_inventory_monitor():
         print(f"Inventory position: {finding.inventory_position}")
         print(f"Reorder point: {finding.reorder_point}")
         print(f"Reason: {finding.reason}")
+        print(f"Daily consumption: {finding.per_day}")
+        print(f"Safety stock: {finding.safety_stock}")
+        print(f"Lead time: {finding.lead_time_days}")
+        print(f"Forecast week: {finding.forecast_week_start}")
 
     for item_code, error in result.errors.items():
 
         print(f"\nError for {item_code}: {error}")
 
     assert result.successful, result.errors
+    assert finding.lead_time_days is not None
+    assert finding.lead_time_days > 0
+    assert finding.forecast_week_start is not None

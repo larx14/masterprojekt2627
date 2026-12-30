@@ -112,8 +112,16 @@ def test_step_limit_forces_a_finish(on, monkeypatch):
 
     result = investigator_node.investigator(state, registry=registry)
     assert len(llm.prompts) == 3 and "LAST step" in llm.prompts[2]
-    assert result["situation"]["summary"] == "search"
+    assert (
+        result["situation"]["summary"]
+        == "Incomplete investigation: search"
+    )
+    assert result["situation"]["open_questions"]
 
+    assert any(
+        "did not produce a structured situation" in question
+        for question in result["situation"]["open_questions"]
+    )
 
 def test_llm_failure_plans_without_situation(on, monkeypatch):
     monkeypatch.setattr(investigator_node, "llm", ScriptedLLM([RuntimeError("timeout")]))
@@ -253,3 +261,42 @@ def test_graph_investigates_plans_a_deviation_and_asks_for_approval(on, monkeypa
     assert written == []                                                      # nothing ordered yet
     events = [h["event"] for h in state["history"]]
     assert events[:2] == ["investigation", "plan_created"]
+
+def test_fallback_preserves_inventory_metadata():
+    """Preserve relevant inventory data beyond 300 characters."""
+
+    from Agent.nodes.investigator_node import (
+        _fallback_situation,
+        _short,
+    )
+
+    result = {
+        "description": "x" * 400,
+        "item_code": "RM-002",
+        "lead_time_days": 19,
+        "max_stock_coverage_days": 30,
+        "forecast_week_start": "2026-12-28",
+    }
+
+    observations = [
+        {
+            "tool": "erp_inventory_goal",
+            "args": {
+                "company": "Masterprojekt",
+                "item_code": "RM-002",
+            },
+            "ok": True,
+            "result": _short(result),
+        }
+    ]
+
+    situation = _fallback_situation(
+        observations,
+        "Investigation reached its step limit.",
+    )
+
+    finding = situation["findings"][0]
+
+    assert '"lead_time_days": 19' in finding
+    assert '"max_stock_coverage_days": 30' in finding
+    assert '"forecast_week_start": "2026-12-28"' in finding
