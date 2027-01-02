@@ -1,0 +1,31 @@
+# Ausgangszustand der Testläufe (evaluation/reset.py). Werte hier ändern,
+# BEVOR "python -m evaluation.reset setup" läuft. Danach gilt der gespeicherte Stand.
+
+firma: Masterprojekt
+start: "2027-01-04T08:00"        # simulierte Uhrzeit, mit der jeder Test beginnt
+tempo: 1                         # 1 = Echtzeit
+
+lager: Raw Materials Store - MP
+bestaende:                       # Menge in der Lagereinheit des Artikels
+  RM-001: 4000     # Weizenmehl 550
+  RM-002: 1000     # Roggenmehl 1150
+  RM-003: 100      # Dinkelmehl 630 (absichtlich knapp)
+  RM-004: 60       # Hefe
+  RM-005: 50       # Salz
+  RM-006: 50       # Zucker
+  RM-007: 100      # Butter
+  RM-008: 60       # Vollmilch
+  RM-009: 600      # Eier
+  RM-010: 25       # Sonnenblumenkerne
+  RM-011: 15       # Sesam
+  RM-012: 25       # Zartbitterschokolade
+  RM-013: 100      # Äpfel
+  RM-014: 25       # Brezellauge
+  RM-015: 10000    # Bäckertüten
+  RM-016: 0        # Weizenmehl 405
+
+einzahlung: 10000                # EUR, einmalig beim setup; 0 = keine
+bankkonto: 1810 - Bank 1 - MP
+gegenkonto: null                 # null = setup zeigt die Eigenkapitalkonten zur Auswahl
+
+alte_bestellungen_schliessen: true

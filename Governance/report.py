@@ -18,6 +18,8 @@ A draft the agent created itself, but a human judged when it was booked
 - correction_rate  corrected / answered approvals. On L2 and L3 only the
                    uncertain cases or rule hits are shown to a human, so a
                    higher rate there is no worse agent.
+- rule_violations  violations of a rule that did not stop the action
+                   (config.yaml rule_modes: log), each proposal once.
 - correction_need  (corrected + wrong autonomous) / all judged proposals.
                    Comparable between the levels, needs the labels of the
                    autonomous actions (Governance.label_tool).
@@ -38,6 +40,7 @@ from Governance.calibration import auroc, bins_for, binning_for, brier, ece
 from Governance.chat_format import _differing_fields, _flat, _label
 from Governance.config import get_config
 from Governance.labels import EMPLOYEE_CHANGE, INVOICE_MISMATCH
+from Governance.rules import NO_VIOLATION
 
 
 FIELDS = (
@@ -216,6 +219,13 @@ def corrected_fields(records: list[dict[str, Any]]) -> dict[str, int]:
     return {name: n for name, n in counts.most_common() if n}
 
 
+def rule_violations(records: list[dict[str, Any]]) -> dict[str, int]:
+    """{"invalid_packaging_quantity": 2}: violations the agent executed without a human (rule_modes: log)."""
+    return dict(Counter(
+        hit for r in records if is_proposal(r) and r.get("decision") == "auto"
+        for hit in _hits(r) if hit not in NO_VIOLATION).most_common())
+
+
 def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Rates for one group of records."""
 
@@ -230,6 +240,7 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "auto_rate": _rate(sum(r.get("decision") == "auto" for r in records), n),
         "escalation_rate": _rate(len(escalated), n),
         "n_questions": sum(r.get("decision") == "needs_human" for r in records),
+        "rule_violations": rule_violations(records),
         **corrections(records),
         # approvals, also of a booking, where the human let the proposal run unchanged
         # (approve or option 1, i.e. corrected is False)
@@ -365,6 +376,13 @@ def render(report: dict[str, Any], filters: str = "") -> str:
     if report["corrected_fields"]:
         out.append("Was korrigiert wurde: "
                    + ", ".join(f"{name} {n}×" for name, n in report["corrected_fields"].items()))
+
+    violations = {name: s["rule_violations"] for name, s in {"Gesamt": total, **report["by_level"]}.items()}
+    if violations["Gesamt"]:
+        out.append("\nREGELVERSTÖSSE OHNE STOPP (config.yaml rule_modes: log)")
+        out.append(_table(["", *(name.replace("_", " ") for name in violations["Gesamt"])],
+                          [[name, *(hits.get(hit, 0) for hit in violations["Gesamt"])]
+                           for name, hits in violations.items()]))
 
     out.append("\nNACH RISIKO")
     out.append(_table(RATE_HEADERS, _rate_rows(report["by_risk"])))

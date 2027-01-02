@@ -3,7 +3,8 @@ Change, cancel and delete ERPNext documents.
 
     erp_update   risk "draft":  change fields / item lines of a DRAFT document
     erp_cancel   risk "submit": cancel a SUBMITTED document (docstatus 1 -> 2);
-                 the hard rule cancel_document always asks a human
+                 a human approves it, except an order of the own process on L3
+                 (Governance/rules.py cancel_hit, config.yaml rule_modes)
     erp_delete   risk "draft":  delete a DRAFT document (never a submitted one)
 
 How ERPNext works:
@@ -64,8 +65,8 @@ def get_change_tool_specs() -> list[dict]:
             "description": (
                 "Cancel a SUBMITTED document (docstatus 1), e.g. the customer cancels the order, "
                 "or a document was booked wrongly. Stock and accounting entries of the document "
-                "are reversed; the document stays in ERPNext as cancelled. A human always "
-                "approves this. If later documents are linked (e.g. a Delivery Note of the Sales "
+                "are reversed; the document stays in ERPNext as cancelled. The governance "
+                "gate decides whether a human approves it. If later documents are linked (e.g. a Delivery Note of the Sales "
                 "Order), cancel those first. reason: why it is cancelled (shown to the human). "
                 f"DocTypes: {doctypes}."
             ),

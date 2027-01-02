@@ -141,10 +141,30 @@ def rule_below_cost(action, risk, facts, cfg):
     return "below_cost" if _below_cost(action, facts, cfg) else None
 
 
+# Orders and requests: cancelling them reverses no stock and no accounting entry
+ORDER_DOCTYPES = frozenset({"Material Request", "Purchase Order", "Quotation", "Sales Order", "Work Order"})
+MASTER_DOCTYPES = frozenset({"Supplier", "Customer"})
+
+
+def cancel_hit(action, facts):
+    """Own order of this process or any other document (rule_modes decides)."""
+    doctype = (action.get("args") or {}).get("doctype")
+    own = bool((facts or {}).get("own_document")) and doctype in ORDER_DOCTYPES
+    return "cancel_own_order" if own else "cancel_document"
+
+
 def rule_cancel_document(action, risk, facts, cfg):
     """Cancelling a submitted document reverses stock and accounting: always a human."""
     if action.get("tool") == "erp_cancel" and cfg.get("approve_cancel", True):
-        return "cancel_document"
+        return cancel_hit(action, facts)
+    return None
+
+
+def rule_master_data_change(action, risk, facts, cfg):
+    """An existing supplier or customer applies to all later processes: a human decides."""
+    if (action.get("tool") == "erp_update" and not facts.get("own_document")
+            and (action.get("args") or {}).get("doctype") in MASTER_DOCTYPES):
+        return "master_data_change"
     return None
 
 
@@ -166,6 +186,8 @@ def rule_new_supplier(action, risk, facts, cfg):
 
 def rule_amount_limit(action, risk, facts, cfg):
     limit = cfg.get("max_amount")
+    if action.get("args", {}).get("doctype") == "Payment Entry":
+        limit = cfg.get("max_payment", limit)
     amount = _amount(action.get("args", {}))
 
     if limit is None or amount is None:
@@ -585,6 +607,20 @@ def rule_outgoing_mail(action, risk, facts, cfg):
     return None
 
 
+def rule_stock_without_reference(action, risk, facts, cfg):
+    """A Stock Entry changes the stock on which all later decisions are based. It belongs
+    to a work order or a material request; without one it is a manual correction."""
+    args = action.get("args") or {}
+    if args.get("doctype") != "Stock Entry" or action.get("tool") in ("erp_cancel", "erp_delete"):
+        return None
+    if args.get("work_order"):
+        return None
+    items = [item for item in args.get("items") or [] if isinstance(item, dict)]
+    if items and all(item.get("material_request") for item in items):
+        return None
+    return "stock_without_reference"
+
+
 RULES: list[Rule] = [
     rule_new_supplier,
     rule_amount_limit,
@@ -594,6 +630,8 @@ RULES: list[Rule] = [
     rule_new_customer,
     rule_below_cost,
     rule_cancel_document,
+    rule_master_data_change,
+    rule_stock_without_reference,
 ]
 
 def rule_document_deletion(action, risk, facts, cfg):
@@ -608,7 +646,8 @@ def rule_document_deletion(action, risk, facts, cfg):
         return None
 
     if action.get("tool") == "erp_delete":
-        return "document_deletion_forbidden"
+        own = (facts or {}).get("own_document") and (action.get("args") or {}).get("doctype") not in MASTER_DOCTYPES
+        return "delete_own_draft" if own else "document_deletion_forbidden"
 
     return None
 
@@ -824,6 +863,29 @@ def rule_approved_substitute_items(
     return None
 
 
+def payment_without_invoice(args: dict[str, Any]) -> Decimal | None:
+    """The part of an outgoing payment no purchase invoice covers (None: nothing is missing)."""
+    kind = args.get("payment_type")
+    if kind in ("Receive", "Internal Transfer") or (not kind and args.get("party_type") == "Customer"):
+        return None
+    paid = _decimal(args.get("paid_amount"))
+    covered = sum((
+        _decimal(ref.get("allocated_amount")) or Decimal("0") for ref in args.get("references") or []
+        if isinstance(ref, dict) and ref.get("reference_doctype") == "Purchase Invoice" and ref.get("reference_name")
+    ), Decimal("0"))
+    if paid is None:
+        return None if covered > 0 else Decimal("0")
+    return paid - covered if paid - covered > Decimal("0.01") else None
+
+
+def rule_payment_without_invoice(action, risk, facts, cfg):
+    """Money only leaves the company for a purchase invoice."""
+    args = action.get("args") or {}
+    if args.get("doctype") != "Payment Entry" or action.get("tool") in ("erp_cancel", "erp_delete"):
+        return None
+    return "payment_without_invoice" if payment_without_invoice(args) is not None else None
+
+
 BUSINESS_RULES: list[Rule] = [
     rule_document_deletion,
     rule_procurement_budget,
@@ -833,6 +895,7 @@ BUSINESS_RULES: list[Rule] = [
     rule_packaging_unit,
     rule_max_stock_coverage,
     rule_payment_approval,
+    rule_payment_without_invoice,
     rule_approved_substitute_items,
     rule_minimum_order_value,
 ]
@@ -890,16 +953,15 @@ def check_business_rules(
 
     action = _flat(action)
 
-    # Order cancellations require explicit human approval.
-    # Procurement and delivery projections do not apply.
-    if (
-            action.get("tool") == "erp_cancel"
-            and (action.get("args") or {}).get("doctype") in (
-                "Purchase Order",
-                "Sales Order",
-            )
-        ):
-            return ["cancel_document"]
+    # Cancellations require explicit human approval (own orders: rule_modes).
+    # Procurement, liquidity and delivery projections do not apply.
+    if action.get("tool") == "erp_cancel":
+        return [cancel_hit(action, facts)]
+
+    # Deleting: no amounts, quantities or deliveries to check
+    if action.get("tool") == "erp_delete":
+        hit = rule_document_deletion(action, risk, facts, cfg)
+        return [hit] if hit else []
 
     hits = []
 
@@ -1079,6 +1141,47 @@ def describe_hits(
                         f"number of packages ({size:g} per package)."
                     )
 
+        elif hit == "maximum_stock_coverage_exceeded":
+            days = facts.get("projected_stock_coverage_days") or {}
+            details.append("The order exceeds the maximum stock coverage: " + ", ".join(
+                f"{code} would last {float(value):.0f} days" for code, value in days.items()) + ".")
+
+        elif hit == "substitute_item_not_approved":
+            details.append("Substitute item without approval: " + ", ".join(
+                f"{s.get('substitute_item')} instead of {s.get('original_item')}"
+                for s in facts.get("substitute_items") or []) + ".")
+
+        elif hit in ("cancel_own_order", "delete_own_draft"):
+            args = action.get("args", {})
+            verb = "Cancel" if hit == "cancel_own_order" else "Delete the draft"
+            details.append(f"{verb} {args.get('doctype')} {args.get('name')}, created in this process.")
+
+        elif hit == "payment_without_invoice":
+            args = action.get("args", {})
+            open_amount = payment_without_invoice(args)
+            details.append(
+                f"Payment of {format_eur(float(_decimal(args.get('paid_amount')) or 0))} to {args.get('party') or '?'}: "
+                f"{format_eur(float(open_amount or 0))} are not covered by a purchase invoice. Prepare the payment "
+                "from the submitted Purchase Invoice (erp_map_document Purchase Invoice -> Payment Entry).")
+
+        elif hit == "stock_without_reference":
+            args = action.get("args", {})
+            kind = args.get("stock_entry_type") or args.get("purpose") or "Stock Entry"
+            rows = ", ".join(f"{float(_decimal(i.get('qty')) or 0):g} {i.get('uom') or ''} {i.get('item_code')}".replace("  ", " ")
+                             for i in args.get("items") or [] if isinstance(i, dict))
+            details.append(f"{kind} without a work order or material request: {rows or 'no items'}.")
+
+        elif hit == "master_data_change":
+            args = action.get("args", {})
+            details.append(f"Change of the existing {args.get('doctype')} {args.get('name')}: "
+                           "it applies to all later processes.")
+
+        elif hit in ("packaging_data_unavailable", "stock_coverage_data_unavailable",
+                     "substitute_item_data_unavailable") and facts.get("rule_data_missing"):
+            what = {"packaging_data_unavailable": "package size",
+                    "stock_coverage_data_unavailable": "stock coverage"}.get(hit, "substitute item")
+            details.append(f"The {what} could not be checked ({'; '.join(facts['rule_data_missing'])}).")
+
         elif hit in ("rule_data_unavailable", "business_rule_data_unavailable"):
             error = facts.get("rule_data_error") or "unknown error"
             details.append(f"The data for the rule checks could not be loaded from ERPNext "
@@ -1125,7 +1228,48 @@ APPROVAL_RULE_HITS = frozenset({
 })
 
 
-def has_blocking_rule_hit(hits: list[str]) -> bool:
+# Allowed steps the log names, but no violations of a rule
+NO_VIOLATION = frozenset({"cancel_own_order", "delete_own_draft"})
+
+
+def rule_mode(hit: str, level: str | None = None, cfg: dict[str, Any] | None = None) -> str:
+    """
+    "block" | "approve" | "log": what a rule hit does on this autonomy level
+    (config.yaml rule_modes). Without an entry: BLOCKING_RULE_HITS block, all others need approval.
+    """
+    entry = ((cfg or {}).get("rule_modes") or {}).get(hit) or {}
+    return entry.get(level) or ("block" if hit in BLOCKING_RULE_HITS else "approve")
+
+
+def split_hits(hits: list[str], level: str | None, cfg: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    """(hits that stop the action, hits that are only logged)"""
+    logged = [hit for hit in hits if rule_mode(hit, level, cfg) == "log"]
+    return [hit for hit in hits if hit not in logged], logged
+
+
+def has_blocking_rule_hit(
+    hits: list[str],
+    level: str | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> bool:
     """Return whether a non-overridable policy was violated."""
 
-    return any(hit in BLOCKING_RULE_HITS for hit in hits)
+    return any(rule_mode(hit, level, cfg) == "block" for hit in hits)
+
+
+def with_level_limits(
+    rules_cfg: dict[str, Any],
+    business_cfg: dict[str, Any] | None,
+    level: str | None,
+    cfg: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Both rule configurations with the amount limit of this level (level_max_amount)."""
+    limit = (cfg.get("level_max_amount") or {}).get(level)
+    if limit is None:
+        return rules_cfg, business_cfg
+    if rules_cfg.get("max_amount") is not None:
+        rules_cfg = {**rules_cfg, "max_amount": limit, "max_payment": rules_cfg["max_amount"]}
+    if business_cfg is not None:
+        business_cfg = {**business_cfg, "finance": {
+            **(business_cfg.get("finance") or {}), "purchase_order_approval_threshold": limit}}
+    return rules_cfg, business_cfg

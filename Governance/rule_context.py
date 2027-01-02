@@ -47,7 +47,8 @@ from Governance.rules import (
 # Fields of a loaded document the rules look at
 HEADER_FIELDS = ("supplier", "party_type", "party", "grand_total", "total", "paid_amount", "customer",  "quotation_to", "party_name", 
                  "company", "transaction_date", "schedule_date", "currency", "conversion_rate", "payment_type",  "paid_from", "paid_to", "docstatus", "base_paid_amount",
-                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate","delivery_date","base_grand_total",)
+                 "paid_from_account_currency","paid_to_account_currency", "source_exchange_rate","target_exchange_rate","delivery_date","base_grand_total",
+                 "work_order", "stock_entry_type",)
 ITEM_FIELDS = ("item_code", "qty", "rate", "conversion_factor", "schedule_date", "warehouse", "uom","stock_uom", "weight_per_unit", "weight_uom", 
                "total_weight", "delivery_date", "delivered_qty", "material_request", "material_request_item",) 
 REFERENCE_FIELDS = ("reference_doctype", "reference_name", "allocated_amount",)
@@ -2153,6 +2154,7 @@ def load_stock_coverage_facts(
 
     if action.get("tool") not in (
         "erp_create",
+        "erp_update",
         "erp_submit",
         "erp_update_order",
     ):
@@ -2390,6 +2392,35 @@ def load_minimum_order_value_facts(
     )
 
 
+def _optional(load, action, facts, source, business_cfg) -> None:
+    """
+    Facts of one single rule. If they cannot be loaded, only this rule reports
+    "..._data_unavailable" (config.yaml rule_modes decides what that means),
+    the other rules are still checked. Budget and liquidity stay fail closed.
+    """
+    try:
+        load(action, facts, source, business_cfg)
+    except Exception as exc:
+        facts["rule_data_missing"] = [
+            *(facts.get("rule_data_missing") or []), f"{type(exc).__name__}: {exc}"]
+
+
+def is_own_document(state: dict[str, Any], doctype: Any, name: Any) -> bool:
+    """Was this document created in this process? Unknown counts as no."""
+    for record in (state.get("step_results") or {}).values():
+        result = (record or {}).get("result") or {}
+        if result.get("created") and (result.get("doctype"), result.get("name")) == (doctype, name):
+            return True
+    process_id = state.get("process_id")
+    if not (process_id and doctype and name):
+        return False
+    try:
+        from services import process_documents
+        return process_documents.find_process(doctype, name) == str(process_id)
+    except Exception:
+        return False
+
+
 def load_business_facts(
     action: dict[str, Any],
     facts: dict[str, Any],
@@ -2413,6 +2444,7 @@ def load_business_facts(
         "projected_stock_coverage_days",
         "substitute_items",
         "supplier_minimum_order_value",
+        "rule_data_missing",
     ):
         facts.pop(key, None)
 
@@ -2422,7 +2454,8 @@ def load_business_facts(
 
     if doctype == "Purchase Order":
 
-        load_substitute_item_facts(
+        _optional(
+            load_substitute_item_facts,
             action,
             facts,
             source,
@@ -2437,11 +2470,13 @@ def load_business_facts(
             action, facts, source, business_cfg
         )
 
-        load_packaging_facts(
+        _optional(
+            load_packaging_facts,
             action, facts, source, business_cfg
         )
 
-        load_stock_coverage_facts(
+        _optional(
+            load_stock_coverage_facts,
             action, facts, source, business_cfg
         )
 
@@ -2777,6 +2812,8 @@ def build(
 
         # Cancel / delete: no new values to check; cancelling always asks a
         # human (rule cancel_document), deleting only touches drafts.
+        if action.get("tool") in ("erp_cancel", "erp_delete", "erp_update"):
+            facts["own_document"] = is_own_document(state, args.get("doctype"), args.get("name"))
         if action.get("tool") in ("erp_cancel", "erp_delete"):
             return RuleContext(action, facts)
 

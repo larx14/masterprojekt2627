@@ -68,7 +68,7 @@ logistics:
 
 suppliers:
   new_supplier_approval_required: true
-  enforce_minimum_order_value: true    # Supplier.minimum_order_value, below it a human decides
+  enforce_minimum_order_value: true    # Supplier.minimum_order_value; what happens below it: Governance/config.yaml rule_modes
   approved_substitute_items_only: true
   allow_bank_details_changes: false
 
@@ -81,7 +81,7 @@ suppliers:
     - Use historical lead times when no fixed lead time exists.
     - Consider procurement costs and delivery reliability.
     - Order purchase quantities in whole packages of the item (packaging size in stock units).
-    - Reach the supplier's minimum order value with one purchase order, e.g. by combining items of the same supplier; below it a human decides.
+    - Reach the supplier's minimum order value with one purchase order, e.g. by combining items of the same supplier; below it the supplier may charge a surcharge.
 
 safety:
   maximum_write_actions_per_hour: 20

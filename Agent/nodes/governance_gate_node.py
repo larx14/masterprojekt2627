@@ -26,7 +26,7 @@ from Governance.labels import EMPLOYEE_CHANGE
 from Governance.policy import choose_for_l3, decide
 from Governance.risk import classify_risk
 from Governance.units import with_unit_factors
-from Governance.rules import check_rules,  check_business_rules, describe_hits, invoice_as_billed , get_business_warnings
+from Governance.rules import check_rules,  check_business_rules, describe_hits, invoice_as_billed , get_business_warnings, NO_VIOLATION, split_hits, with_level_limits
 from policy.loader import (
     load_rules,
     PolicyConfigurationError,
@@ -157,7 +157,7 @@ def governance_gate(
     if ctx.error and rules_cfg.get("fail_closed", True):
         rule_hits.append("rule_data_unavailable")""" 
 
-    rules_cfg = cfg.get("rules", {})
+    rules_cfg, _ = with_level_limits(cfg.get("rules", {}), None, level, cfg)
     business_warnings = []
 
     business_policy_enabled = (
@@ -168,7 +168,7 @@ def governance_gate(
     if business_policy_enabled:
 
         try:
-            business_cfg = load_rules()
+            _, business_cfg = with_level_limits({}, load_rules(), level, cfg)
 
         except PolicyConfigurationError as exc:
 
@@ -259,9 +259,21 @@ def governance_gate(
         rule_hits.append("off_playbook")
     if risk != "read" and changed_by_employee(state, step_id):
         rule_hits.append(EMPLOYEE_CHANGE)
-    rule_details = describe_hits(rule_hits, ctx.action,
-                                 {**ctx.facts, "rule_data_error": ctx.error}, rules_cfg)
+    # Violations that do not stop the action on this level (config.yaml rule_modes)
+    all_hits = rule_hits
+    rule_hits, logged_hits = split_hits(all_hits, level, cfg)
+    rule_facts = {**ctx.facts, "rule_data_error": ctx.error}
     decision, reason, threshold = decide(scored, risk, rule_hits, level, cfg)
+    # An approval shows the human every violation. If the action runs through,
+    # the agent names them in its answer (business_warnings).
+    rule_details = describe_hits(
+        rule_hits if decision == "blocked" else [*rule_hits, *logged_hits] if rule_hits else [],
+        ctx.action, rule_facts, rules_cfg)
+    if decision == "auto":
+        business_warnings = [*business_warnings, *describe_hits(
+            [h for h in logged_hits if h not in NO_VIOLATION], ctx.action, rule_facts, rules_cfg)]
+    if logged_hits:
+        reason = f"{reason} Logged only: {', '.join(logged_hits)}."
     if draft:
         reason = f"{reason} {draft_note(draft)}"
 
@@ -349,7 +361,8 @@ def governance_gate(
 
     # The decision itself must not fail because of the log.
     try:
-        log_id, log_error = decision_log.write(record), None
+        # The log gets every violation, also those that did not stop the action
+        log_id, log_error = decision_log.write({**record, "rule_hits": all_hits}), None
     except Exception as exc:
         log_id, log_error = None, f"{type(exc).__name__}: {exc}"
 
@@ -366,6 +379,7 @@ def governance_gate(
             "options": options,
             "step_description": step.get("description"),
             "rule_details": rule_details,
+            "logged_hits": logged_hits,
             "rule_data_error": ctx.error,
             "rules_checked_at_creation": ctx.checked_at_creation,
             "business_warnings": business_warnings,
@@ -377,6 +391,7 @@ def governance_gate(
         "n_requested": 0,
         "status": decision,
         "history": [{"event": "governance_decision", **record,
+                     "logged_hits": logged_hits,
                      "log_id": log_id, "log_error": log_error,
                      "rule_data_error": ctx.error,
                      "rules_checked_at_creation": ctx.checked_at_creation,

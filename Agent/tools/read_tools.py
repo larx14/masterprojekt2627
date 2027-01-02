@@ -71,6 +71,16 @@ def _filters(filters):
             for f in filters or []]
 
 
+def _without_cancelled(filters: list) -> list:
+    """Cancelled documents (docstatus 2) are hidden, e.g. those of earlier test runs
+    (evaluation/reset.py). A filter on docstatus or on the status "Cancelled" still finds them."""
+    for f in filters:
+        text = str(f)
+        if "docstatus" in text or "Cancelled" in text:
+            return filters
+    return [*filters, ["docstatus", "!=", 2]]
+
+
 def run_read_tool(tool: str, args: dict) -> dict:
     """
     Führt ein Read-Tool aus. Rückgabe im Format der step_results:
@@ -88,7 +98,7 @@ def run_read_tool(tool: str, args: dict) -> dict:
     try:
         if tool == "erp_search":
             rows = client.get_list(
-                doctype, _filters(args["filters"]), AVAILABLE_DOCTYPES[doctype], LIMIT
+                doctype, _without_cancelled(_filters(args["filters"])), AVAILABLE_DOCTYPES[doctype], LIMIT
             )
             result = _envelope(rows)
 
@@ -97,7 +107,7 @@ def run_read_tool(tool: str, args: dict) -> dict:
             result = _envelope([doc] if doc else [])
 
         elif tool == "erp_count":
-            result = _envelope([], client.get_count(doctype, _filters(args["filters"])))
+            result = _envelope([], client.get_count(doctype, _without_cancelled(_filters(args["filters"]))))
 
         else:
             return {"status": "failed", "result": None,

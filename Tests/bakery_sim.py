@@ -237,7 +237,7 @@ class Robot:
 
         current = json.loads(part("CURRENT PLAN STEP:", "TOOL SPECIFICATION:"))
         self.asked.append(current["id"])
-        results = json.loads(part("RESULTS OF PREVIOUS STEPS:", "\n\nTODAY"))
+        results = json.loads(part("RESULTS OF PREVIOUS STEPS:", "\n\nINVESTIGATION CONTEXT:"))
         ctx = SimpleNamespace(
             name=lambda sid: results[sid]["result"]["name"],
             draft=lambda sid: deepcopy(results[sid]["result"]["data"]),

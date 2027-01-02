@@ -1956,16 +1956,18 @@ def test_missing_forecast_prevents_stock_coverage(
         },
     }
 
-    with pytest.raises(LookupError):
-        load_business_facts(
-            action=stock_purchase_order,
-            facts=facts,
-            source=complete_business_source,
-            business_cfg={},
-            risk="draft",
-        )
+    # Only the coverage rule has no data, the other facts are loaded.
+    load_business_facts(
+        action=stock_purchase_order,
+        facts=facts,
+        source=complete_business_source,
+        business_cfg={},
+        risk="draft",
+    )
 
     assert "projected_stock_coverage_days" not in facts
+    assert len(facts["rule_data_missing"]) == 1
+    assert "projected_liquidity_after_action" in facts
 
 
 @pytest.fixture
@@ -2124,7 +2126,8 @@ def test_complete_sales_order_business_rules(
         ),
         (
             25000,
-            ["liquidity_reserve_violated"],
+            # only 5000 of it are covered by the invoice
+            ["liquidity_reserve_violated", "payment_without_invoice"],
         ),
     ],
 )
@@ -2815,12 +2818,12 @@ def purchase_update_execution(
         (250, "auto", None),
         (
             251,
-            "blocked",
+            "escalate",
             "invalid_packaging_quantity",
         ),
         (
             550,
-            "blocked",
+            "escalate",
             "maximum_stock_coverage_exceeded",
         ),
     ],
@@ -2833,6 +2836,9 @@ def test_purchase_update_governance_gate(
 ):
 
     cfg, state, registry = purchase_update_execution
+
+    # On L3 both are only logged (Tests/test_rule_modes.py).
+    state["autonomy_level"] = "L2"
 
     for candidate in state["candidates"]:
         candidate["args"]["qty"] = quantity
@@ -2871,8 +2877,8 @@ def test_purchase_update_governance_gate(
         ),
         (
             "missing_forecast",
-            "blocked",
-            "business_rule_data_unavailable",
+            "escalate",
+            "stock_coverage_data_unavailable",
         ),
     ],
 )
@@ -2885,6 +2891,8 @@ def test_purchase_update_financial_governance(
 ):
 
     cfg, state, registry = purchase_update_execution
+
+    state["autonomy_level"] = "L2"
 
     source = purchase_order_modification_source
 
@@ -2924,6 +2932,8 @@ def test_purchase_update_executor(
 ):
 
     cfg, state, registry = purchase_update_execution
+
+    state["autonomy_level"] = "L2"
 
     governance_result = gate_node.governance_gate(
         state=state,

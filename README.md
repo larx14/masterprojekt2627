@@ -114,7 +114,7 @@ Werkzeuge dafür (nur lesen):
 
 `erp_create`/`erp_submit` können zusätzlich Customer, Quotation, Sales Order, Delivery Note, Sales Invoice, Work Order und Stock Entry. `erp_map` kann zusätzlich Quotation→Sales Order, Sales Order→Delivery Note/Sales Invoice, Delivery Note→Sales Invoice, Sales Invoice→Payment Entry, Work Order→Stock Entry (`mapping_args`: `purpose`, `qty`) und Material Request→Stock Entry (Filiale).
 
-Harte Regeln für den Verkauf (`Governance/config.yaml`): `escalate_new_customer` (Kunde ohne gebuchten Sales Order) und `block_below_cost` (Verkaufspreis unter `valuation_rate`). Die Preisabweichungs-Regel gilt nur noch für Einkaufsbelege. Eingehende Zahlungen (Payment Entry) sind wie ausgehende Risikoklasse `payment`.
+Harte Regeln für den Verkauf (`Governance/config.yaml`): `escalate_new_customer` (Kunde ohne gebuchten Sales Order) und `block_below_cost` (Verkaufspreis unter `valuation_rate`); auf L3 werden beide nur protokolliert (siehe „Regeln je Autonomiestufe“). Die Preisabweichungs-Regel gilt nur noch für Einkaufsbelege. Eingehende Zahlungen (Payment Entry) sind wie ausgehende Risikoklasse `payment`.
 
 Lager: Fertigware `Finished Goods Bakehouse - MP`, Produktion `Bakehouse WIP - MP`, Rohstoffe `Raw Materials Store - MP`. Stammdaten für Verkauf und Produktion prüfen (nur lesen): `python Tests/manual/check_selling_setup.py`.
 
@@ -122,8 +122,25 @@ Lager: Fertigware `Finished Goods Bakehouse - MP`, Produktion `Bakehouse WIP - M
 
 - `erp_update`: Entwürfe ändern (Felder und Positionen; `qty: 0` entfernt eine Position). Die Governance prüft das Dokument mit den neuen Werten.
 - `erp_update_order` / `erp_update_sales_order`: Menge/Preis einer Position einer Einkaufs- bzw. Kundenbestellung, auch nach dem Buchen.
-- `erp_cancel`: gebuchten Beleg stornieren (docstatus 2). Harte Regel `cancel_document` (`approve_cancel`): immer Freigabe durch einen Menschen. Hängen gebuchte Folgebelege dran, zuerst diese stornieren.
-- `erp_delete`: nur Entwürfe löschen. Gebuchte Belege werden nie gelöscht.
+- `erp_cancel`: gebuchten Beleg stornieren (docstatus 2). Harte Regel `cancel_document` (`approve_cancel`): Freigabe durch einen Menschen. Ausnahme auf L3: Bestellungen und Aufträge, die in diesem Prozess entstanden sind (`cancel_own_order`). Hängen gebuchte Folgebelege dran, zuerst diese stornieren.
+- `erp_delete`: nur Entwürfe löschen, die in diesem Prozess entstanden sind (L3 selbst, L1/L2 mit Freigabe). Andere Entwürfe und gebuchte Belege werden nie gelöscht.
+
+## Regeln je Autonomiestufe
+
+`Governance/config.yaml`, Tabelle `rule_modes`: `block` (geht nicht), `approve` (ein Mensch entscheidet), `log` (läuft durch; der Verstoß steht im Decision Log und in der Antwort des Agenten). Was dort nicht steht, gilt auf jeder Stufe gleich.
+
+| Regel | L1, L2 | L3 |
+|---|---|---|
+| Ganze Gebinde, Lagerreichweite, Ersatzartikel (auch wenn die Daten dafür fehlen) | Freigabe | protokolliert |
+| Mindestbestellwert, Preisabweichung, Verkauf unter Kosten, neuer Kunde | Freigabe | protokolliert |
+| Lagerbuchung (Stock Entry) ohne Arbeitsauftrag und ohne Materialanforderung | Freigabe | protokolliert |
+| Zahlung, die keine Eingangsrechnung abdeckt | Freigabe | blockiert, der Agent plant neu |
+| Eigenen Entwurf löschen, eigene Bestellung stornieren | Freigabe | erlaubt |
+| Betrag je Beleg (`level_max_amount`; Zahlungen immer 5.000 €) | über 5.000 € Freigabe | über 7.500 € Freigabe |
+| Neuer Lieferant, Budget, Rechnungsabgleich, E-Mail, Stammdaten ändern, sonstiges Storno | Freigabe | Freigabe |
+| Liquidität, Lieferkapazität, Bankdaten, fremde Belege löschen | blockiert | blockiert, der Agent sucht eine Alternative |
+
+Gelockert ist nur, was der Reset rückgängig machen kann, was Betrag, Budget und Liquidität begrenzen und was der Agent kennt (`LIMITS` im Planner-Prompt). `python -m Governance.report` zählt die Verstöße je Stufe.
 
 ## Bestellportal
 
@@ -270,6 +287,27 @@ Einkäufe, die der Agent dafür selbst startet, heißen `T01 Einkauf: …` und z
 - Im Dashboard: oben „Daten“ auf „Nur Testfälle“ stellen, dann zählen Kennzahlen, Kurve und
   Correction Rate nur die Prozesse `T01`, `T02` …
 - Testprozesse nicht löschen: Ihre Entscheidungen würden aus dem Decision Log mit gelöscht.
+
+### Ausgangszustand vor jedem Test
+
+Jeder Test startet mit denselben Beständen, demselben Kontostand und derselben Uhrzeit
+(`evaluation/ausgangszustand.yaml`). Im Projektordner, mit VPN und aktivierter `.venv`:
+
+```
+python -m evaluation.reset setup     # einmal vor dem ersten Test (vorher ERPNext-Backup)
+python -m evaluation.reset           # direkt vor jedem Test und nach dem letzten
+python -m evaluation.reset check     # nur vergleichen, ändert nichts
+```
+
+- Alle dürfen testen, aber nacheinander. Die anderen Backends sind dabei aus.
+- Erst starten, wenn „BEREIT“ erscheint. Die Uhr läuft ab diesem Moment.
+- Nach dem `setup` gilt jeder neue Beleg in ERPNext als Testbeleg und wird beim nächsten
+  Reset storniert, auch von Hand angelegte. Ältere Belege ändert das Skript nicht.
+- Braucht ein Testfall etwas Besonderes („kein Mehl da“): nach dem Reset in ERPNext buchen.
+  Der nächste Reset storniert es mit.
+- Vor dem Stornieren werden die Belege unter `reports/testlaeufe/` gesichert (nur lokal).
+- In der `.env` muss bei allen `SIM_CLOCK=on` stehen.
+- Der Agent findet stornierte Belege nicht mehr über die Suche (`Agent/tools/read_tools.py`).
 
 ## Freigaben und Correction Rate
 

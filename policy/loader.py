@@ -431,6 +431,17 @@ def get_policy_prompt() -> str:
         for guidance in rules[section].get("guidance", []):
             lines.append(f"- {guidance}")
 
+    lines.extend(["", "LIMITS (plan within them yourself)"])
+    for code, days in rules["supply"]["max_stock_coverage_days"].items():
+        lines.append(f"- {code}: stock plus open orders last at most {days} days.")
+    lines.append(
+        "- Customer deliveries: at most "
+        f"{rules['logistics']['outbound']['maximum_daily_delivery_weight_kg']:g} kg per day.")
+    if rules["suppliers"]["approved_substitute_items_only"]:
+        for code, allowed in rules["suppliers"]["approved_substitute_items"].items():
+            lines.append(f"- Substitute for {code}: only {', '.join(allowed)}.")
+        lines.append("- All other items have no approved substitute.")
+
     lines.extend([
         "",
         "All hard constraints are enforced by governance.",

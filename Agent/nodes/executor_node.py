@@ -18,6 +18,8 @@ from Governance.risk import classify_risk
 from Governance.rules import (
     check_business_rules,
     has_blocking_rule_hit,
+    split_hits,
+    with_level_limits,
 )
 from policy.loader import load_rules
 from autonomy import kill_switch
@@ -146,12 +148,17 @@ def _check_execution_business_policy(
             return None
 
         governance = state.get("governance") or {}
+        level = (
+            governance.get("autonomy_level")
+            or state.get("autonomy_level")
+            or cfg.get("default_autonomy_level")
+        )
 
         # A previously blocked action must not be executed.
         if (
             governance.get("decision") == "blocked"
             or has_blocking_rule_hit(
-                governance.get("rule_hits") or []
+                governance.get("rule_hits") or [], level, cfg
             )
         ):
             return (
@@ -180,7 +187,7 @@ def _check_execution_business_policy(
                 "has not been integrated yet."
             )"""
         
-        business_cfg = load_rules()
+        _, business_cfg = with_level_limits({}, load_rules(), level, cfg)
 
         # Refresh the business context before execution.
         ctx = rule_context.build(
@@ -205,8 +212,11 @@ def _check_execution_business_policy(
             raw_action=action,
         )
 
+        # Violations this level only logs (config.yaml rule_modes) do not stop.
+        rule_hits, _ = split_hits(rule_hits, level, cfg)
+
         # Hard constraints cannot be overridden.
-        if has_blocking_rule_hit(rule_hits):
+        if has_blocking_rule_hit(rule_hits, level, cfg):
             return (
                 "Business constraints violated: "
                 f"{', '.join(rule_hits)}."

@@ -55,7 +55,7 @@ def validate_answer(answer: Any, g: dict[str, Any]) -> str | None:
     # bypassed by human approval or modification.
     if (
         g.get("decision") == "blocked"
-        or has_blocking_rule_hit(g.get("rule_hits") or [])
+        or has_blocking_rule_hit(g.get("rule_hits") or [], g.get("autonomy_level"), get_config())
     ):
         if kind not in ("reject", "cancel"):
             return (

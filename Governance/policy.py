@@ -12,7 +12,9 @@ Autonomy levels:
 - L1 assisted:   every write action needs approval
 - L2 calibrated: risk-based confidence thresholds + hard rules
 - L3 autonomous: only hard rules escalate (and payments, if
-                 config.yaml payment.escalate_on_l3 is set). Uncertainty
+                 config.yaml payment.escalate_on_l3 is set). Rules that
+                 rule_modes sets to "log" do not reach this function: the
+                 gate only records them (Governance/rules.py split_hits). Uncertainty
                  never escalates: on disagreement the agent takes the
                  largest executable variant (choose_for_l3). Only if no
                  sample produced an executable action, it has to ask.
@@ -158,7 +160,7 @@ def decide(
         return "auto", "Read-only action.", threshold
 
     # 4. Non-overridable business constraints.
-    if has_blocking_rule_hit(rule_hits):
+    if has_blocking_rule_hit(rule_hits, level, cfg):
          return (
               "blocked",
               f"Business constraints violated: {', '.join(rule_hits)}.",

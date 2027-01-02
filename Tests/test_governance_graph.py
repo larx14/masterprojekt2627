@@ -257,7 +257,7 @@ SUBMIT_TOOLS = [{"name": "erp_submit", "risk": "submit",
                  "parameters": {"doctype": "str", "name": "str"}}]
 
 # Above whatever limit config.yaml sets (the gate reads config.yaml)
-LIMIT = float(get_config()["rules"]["max_amount"])
+LIMIT = float(get_config()["level_max_amount"]["L3"])
 PO_DOC = {"name": "PUR-ORD-1", "supplier": "Mühle Schmidt", "grand_total": LIMIT + 500,
           "items": [{"item_code": "MEHL-550", "qty": 1875, "rate": 0.8}]}
 

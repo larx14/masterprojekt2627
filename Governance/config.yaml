@@ -142,6 +142,32 @@ rules:
     price_tolerance: 0.02       # Preis je Position max. 2 % Abweichung
     total_tolerance: 1.00       # Gesamtbetrag max. 1 € Abweichung (Rundung)
 
+# Wirkung einer Regel je Autonomiestufe (Governance/rules.py rule_mode):
+#   block    geht nicht, auch nicht mit Freigabe (auf L3 sucht der Agent eine Alternative)
+#   approve  ein Mensch entscheidet
+#   log      läuft durch, der Verstoß steht im Decision Log und in der Antwort des Agenten
+# Was hier nicht steht, gilt wie bisher auf jeder Stufe gleich.
+rule_modes:
+  invalid_packaging_quantity:      {L1: approve, L2: approve, L3: log}
+  maximum_stock_coverage_exceeded: {L1: approve, L2: approve, L3: log}
+  substitute_item_not_approved:    {L1: approve, L2: approve, L3: log}
+  packaging_data_unavailable:      {L1: approve, L2: approve, L3: log}
+  stock_coverage_data_unavailable: {L1: approve, L2: approve, L3: log}
+  substitute_item_data_unavailable: {L1: approve, L2: approve, L3: log}
+  minimum_order_value_not_reached: {L3: log}
+  price_deviation:                 {L3: log}
+  below_cost:                      {L3: log}
+  new_customer:                    {L3: log}
+  stock_without_reference:         {L3: log}     # Stock Entry ohne Work Order und ohne Material Request
+  payment_without_invoice:         {L3: block}   # Agent plant neu und nimmt die Rechnung dazu; L1, L2: Mensch
+  delete_own_draft:                {L3: log}     # Entwurf aus diesem Prozess
+  cancel_own_order:                {L3: log}     # Bestellung/Auftrag aus diesem Prozess, noch ohne Buchung
+
+# Betragsgrenze je Stufe (ersetzt max_amount und purchase_order_approval_threshold).
+# Zahlungen bleiben auf jeder Stufe bei rules.max_amount.
+level_max_amount:
+  L3: 7500                         # halbes Monatsbudget (policy/rules.yaml)
+
 # Felder, die für den Fingerprint ignoriert werden (Freitext)
 ignore_fields:
   - description

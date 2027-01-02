@@ -41,6 +41,15 @@ RULE_LABELS = {
     "below_cost": "sales price below cost",
     "cancel_document": "cancelling a booked document",
     "invoice_mismatch": "invoice does not match order and receipt",
+    "invalid_packaging_quantity": "no whole packages",
+    "maximum_stock_coverage_exceeded": "more stock than allowed",
+    "substitute_item_not_approved": "substitute item without approval",
+    "minimum_order_value_not_reached": "below the supplier's minimum order value",
+    "payment_without_invoice": "payment without a purchase invoice",
+    "stock_without_reference": "stock change without a work order or material request",
+    "master_data_change": "change of an existing supplier or customer",
+    "cancel_own_order": "cancelling an order of this process",
+    "delete_own_draft": "deleting a draft of this process",
     EMPLOYEE_CHANGE: "changed by the employee",
 }
 
